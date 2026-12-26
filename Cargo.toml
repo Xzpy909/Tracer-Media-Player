@@ -1,0 +1,57 @@
+[package]
+name = "tracer-player"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A media player for Windows whose only decoders are the tracers"
+publish = false
+
+[lib]
+name = "tracer_player"
+
+[[bin]]
+name = "TracerPlayer"
+path = "src/main.rs"
+
+[dependencies]
+# The tracers, each pinned to a commit of its main branch. To try a local
+# version, use a [patch] section as described in README.md.
+aac-tracer = { git = "https://github.com/Xzpy909/aac-tracer", rev = "32f4e92269d6d1571befc2e7fd58477233e0b0a4" }
+av1-tracer = { git = "https://github.com/Xzpy909/av1-tracer", rev = "49b6d7bf11709c926ad2217799d9d62c6a447368" }
+mkv-tracer = { git = "https://github.com/Xzpy909/mkv-tracer", rev = "dc3b572aa33fb054fd92ffa1dc716fe424d0984a" }
+mp4-tracer = { git = "https://github.com/Xzpy909/mp4-tracer", rev = "4c82a8b144ea8666bf3d112472134fcbf5cb1231" }
+opus-tracer = { git = "https://github.com/Xzpy909/opus-tracer", rev = "920814727826dbfaabd9ae4691fa24973f37a05b" }
+r264-tracer = { git = "https://github.com/Xzpy909/r264-tracer", rev = "363e7f31f5dcc33e59dc52460b3534dda1a03de4" }
+r265-tracer = { git = "https://github.com/Xzpy909/r265-tracer", rev = "1c8e127a4c95f679faacb04462599464fc7b4256" }
+vpx-tracer = { git = "https://github.com/Xzpy909/vpx-tracer", rev = "1c6eaba38dbaedf2656ac7bf3cc5dddc5effc3c8" }
+
+bytemuck = { version = "1.25", features = ["derive"] }
+cpal = "0.18.2"
+egui = { version = "0.38.1", features = ["default_fonts"] }
+egui-wgpu = { version = "0.38.1", default-features = false }
+egui-winit = "0.38.1"
+pollster = "1.0"
+rfd = "0.18"
+winit = "0.30.13"
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["dx12", "wgsl", "std"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[target.'cfg(not(windows))'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+# The tracers are far too slow without optimization to play anything.
+[profile.dev.package."*"]
+opt-level = 3
+
+# For quick builds while working on the player.
+[profile.fast]
+inherits = "release"
+codegen-units = 16
+lto = false
+incremental = true
