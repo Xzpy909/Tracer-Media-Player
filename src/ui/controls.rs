@@ -1,0 +1,743 @@
+//! The controls on top of the video, and what is shown without a video.
+
+use egui::{
+    Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+
+use crate::gaps::Gap;
+use crate::media::{Stream, StreamKind, obstacle};
+use crate::player::Player;
+
+const PILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 107);
+const HOVER: Color32 = Color32::from_rgba_premultiplied(28, 28, 28, 28);
+const CREAM: Color32 = Color32::from_rgb(0xff, 0xf1, 0xcf);
+const FAINT: Color32 = Color32::from_rgb(0xb8, 0xae, 0xa4);
+const DARK: Color32 = Color32::from_rgb(0x1f, 0x1a, 0x17);
+const VIDEO: Color32 = Color32::from_rgb(0xf0, 0x44, 0x1c);
+const SOUND: Color32 = Color32::from_rgb(0xff, 0xcc, 0x12);
+const SUBTITLES: Color32 = Color32::from_rgb(0x12, 0xd6, 0xc8);
+const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x2b);
+
+/// Height of a pill, and of the buttons in it.
+const HEIGHT: f32 = 48.0;
+/// Distance from the edge of the window.
+const EDGE: f32 = 12.0;
+
+/// What a click asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    TogglePlay,
+    /// To a time in nanoseconds.
+    Seek(i64),
+    Volume(f32),
+    ToggleMute,
+    ToggleFullscreen,
+    TogglePanel,
+    Audio(usize),
+    OpenFile,
+    Copy(String),
+}
+
+/// What the controls need to know besides the player.
+pub struct View<'a> {
+    pub name: &'a str,
+    pub volume: f32,
+    pub is_muted: bool,
+    pub is_fullscreen: bool,
+    pub is_panel_open: bool,
+    /// From 0 for hidden to 1.
+    pub opacity: f32,
+    /// Why the last file could not be opened.
+    pub error: Option<&'a str>,
+}
+
+/// What stays the same between two frames.
+#[derive(Default)]
+pub struct Controls {
+    /// Where the seek bar is dragged to, in nanoseconds.
+    drag: Option<i64>,
+    /// The last time that dragging has jumped to.
+    reached: Option<i64>,
+    is_audio_menu_open: bool,
+}
+
+impl Controls {
+    /// Whether something is going on that needs the controls.
+    pub fn is_busy(&self) -> bool {
+        self.drag.is_some() || self.is_audio_menu_open
+    }
+
+    /// Draws everything, and returns what was asked for.
+    pub fn show(&mut self, ui: &mut Ui, player: Option<&Player>, view: &View) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let window = ui.max_rect();
+        let Some(player) = player else {
+            start_screen(ui, window, view, &mut actions);
+            return actions;
+        };
+        let background = ui.interact(window, Id::unique("video"), Sense::click());
+        if background.double_clicked() {
+            // The first of the two clicks already changed this.
+            actions.push(Action::TogglePlay);
+            actions.push(Action::ToggleFullscreen);
+        } else if background.clicked() {
+            if self.is_audio_menu_open {
+                self.is_audio_menu_open = false;
+            } else {
+                actions.push(Action::TogglePlay);
+            }
+        }
+        if let Some(gap) = player.missing_video() {
+            gap_screen(ui, window, player, &gap, &mut actions);
+        } else if player
+            .streams()
+            .iter()
+            .all(|stream| stream.kind != StreamKind::Video)
+        {
+            let place = window.center();
+            text(
+                ui,
+                place,
+                Align2::CENTER_CENTER,
+                "This file has only sound",
+                20.0,
+                FAINT,
+            );
+        }
+        if view.is_panel_open {
+            panel(ui, window, player, &mut actions);
+        }
+        if view.opacity > 0.0 {
+            ui.multiply_opacity(view.opacity);
+            self.bar(ui, window, player, view, &mut actions);
+        }
+        actions
+    }
+
+    fn bar(
+        &mut self,
+        ui: &mut Ui,
+        window: Rect,
+        player: &Player,
+        view: &View,
+        actions: &mut Vec<Action>,
+    ) {
+        shade(ui, window);
+        let name = window.min + vec2(EDGE + 8.0, EDGE + 10.0);
+        let width = window.width() - 2.0 * EDGE - 16.0;
+        let font = FontId::proportional(17.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(view.name.into(), font, CREAM);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        ui.painter().galley(name, galley, CREAM);
+
+        let top = window.bottom() - EDGE - HEIGHT;
+        self.seek_bar(ui, window, top - 16.0, player, actions);
+
+        // From the left: play, volume, time.
+        let mut left = window.left() + EDGE;
+        let place = Rect::from_min_size(pos2(left, top), Vec2::splat(HEIGHT));
+        pill(ui, place);
+        if button(ui, place, "play") {
+            actions.push(Action::TogglePlay);
+        }
+        if player.is_playing() {
+            draw_pause(ui, place.center());
+        } else {
+            draw_play(ui, place.center());
+        }
+        left += HEIGHT + 8.0;
+
+        let volume = Rect::from_min_size(pos2(left, top), vec2(HEIGHT + 72.0, HEIGHT));
+        pill(ui, volume);
+        let speaker = Rect::from_min_size(volume.min, Vec2::splat(HEIGHT));
+        if button(ui, speaker, "mute") {
+            actions.push(Action::ToggleMute);
+        }
+        let level = if view.is_muted { 0.0 } else { view.volume };
+        draw_speaker(ui, speaker.center(), level);
+        let track = Rect::from_min_max(
+            pos2(speaker.right(), volume.top() + 8.0),
+            volume.max - vec2(16.0, 8.0),
+        );
+        let response = ui.interact(track, Id::unique("volume"), Sense::click_and_drag());
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let value = (pointer.x - track.left()) / track.width();
+            actions.push(Action::Volume(value.clamp(0.0, 1.0)));
+        }
+        let line = Rect::from_center_size(track.center(), vec2(track.width(), 4.0));
+        let end = line.left() + line.width() * level;
+        ui.painter()
+            .rect_filled(line, 2.0, Color32::from_white_alpha(70));
+        ui.painter()
+            .rect_filled(line.with_max_x(end), 2.0, Color32::WHITE);
+        ui.painter()
+            .circle_filled(pos2(end, line.center().y), 6.0, Color32::WHITE);
+        left = volume.right() + 8.0;
+
+        let duration = player.duration();
+        let position = self
+            .drag
+            .unwrap_or_else(|| player.position())
+            .min(duration.max(0));
+        let label = format!("{} / {}", clock(position), clock(duration));
+        let width = 14.0 * 0.56 * label.len() as f32 + 32.0;
+        let time = Rect::from_min_size(pos2(left, top), vec2(width, HEIGHT));
+
+        // From the right: one pill with full screen, the panel and sound tracks.
+        let audio = player
+            .streams()
+            .iter()
+            .filter(|stream| stream.kind == StreamKind::Audio);
+        let audio: Vec<&Stream> = audio.collect();
+        let count = 2 + usize::from(audio.len() > 1);
+        let group = Rect::from_min_max(
+            pos2(window.right() - EDGE - HEIGHT * count as f32, top),
+            pos2(window.right() - EDGE, top + HEIGHT),
+        );
+        if time.right() < group.left() - 8.0 {
+            pill(ui, time);
+            text(
+                ui,
+                time.center(),
+                Align2::CENTER_CENTER,
+                &label,
+                14.0,
+                Color32::WHITE,
+            );
+        }
+        pill(ui, group);
+        let place = |index: usize| {
+            let right = group.right() - HEIGHT * index as f32;
+            Rect::from_min_size(pos2(right - HEIGHT, top), Vec2::splat(HEIGHT))
+        };
+        if button(ui, place(0), "fullscreen") {
+            actions.push(Action::ToggleFullscreen);
+        }
+        draw_fullscreen(ui, place(0).center(), view.is_fullscreen);
+        if button(ui, place(1), "panel") {
+            actions.push(Action::TogglePanel);
+        }
+        let gaps = player.gaps().list().len();
+        draw_tracer(ui, place(1).center(), gaps);
+        if audio.len() > 1 {
+            if button(ui, place(2), "audio") {
+                self.is_audio_menu_open = !self.is_audio_menu_open;
+            }
+            draw_note(ui, place(2).center());
+            if self.is_audio_menu_open {
+                self.audio_menu(ui, group.right_top(), &audio, player.audio(), actions);
+            }
+        }
+        if player.is_waiting() && player.is_playing() {
+            spinner(ui, window.center());
+        }
+    }
+
+    fn seek_bar(
+        &mut self,
+        ui: &mut Ui,
+        window: Rect,
+        y: f32,
+        player: &Player,
+        actions: &mut Vec<Action>,
+    ) {
+        let duration = player.duration();
+        if duration <= 0 {
+            return;
+        }
+        let (left, right) = (window.left() + EDGE, window.right() - EDGE);
+        let area = Rect::from_min_max(pos2(left, y - 10.0), pos2(right, y + 10.0));
+        let response = ui.interact(area, Id::unique("seek"), Sense::click_and_drag());
+        let time_at = |x: f32| {
+            let part = ((x - left) / (right - left)).clamp(0.0, 1.0);
+            (f64::from(part) * duration as f64) as i64
+        };
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let time = time_at(pointer.x);
+            // While dragging, the next jump waits until the last one is there.
+            if self.drag != Some(time) && !player.is_waiting() {
+                actions.push(Action::Seek(time));
+                self.reached = Some(time);
+            }
+            self.drag = Some(time);
+        } else if let Some(time) = self.drag.take()
+            && self.reached.take() != Some(time)
+        {
+            actions.push(Action::Seek(time));
+        }
+        let is_active = response.hovered() || self.drag.is_some();
+        let height = if is_active { 6.0 } else { 4.0 };
+        let line = Rect::from_center_size(area.center(), vec2(area.width(), height));
+        let position = self.drag.unwrap_or_else(|| player.position());
+        let part = (position as f64 / duration as f64).clamp(0.0, 1.0) as f32;
+        let end = left + (right - left) * part;
+        ui.painter()
+            .rect_filled(line, height / 2.0, Color32::from_white_alpha(60));
+        ui.painter()
+            .rect_filled(line.with_max_x(end), height / 2.0, VIDEO);
+        for gap in player.gaps().list() {
+            let Some(first) = gap.first else { continue };
+            let x = left + (right - left) * (first as f64 / duration as f64).min(1.0) as f32;
+            let mark = Rect::from_center_size(pos2(x, y), vec2(3.0, height + 6.0));
+            ui.painter().rect_filled(mark, 1.0, WARNING);
+        }
+        let radius = if is_active { 8.0 } else { 6.0 };
+        ui.painter().circle_filled(pos2(end, y), radius, VIDEO);
+        if let Some(pointer) = response.hover_pos() {
+            let label = clock(time_at(pointer.x));
+            let place = Rect::from_center_size(pos2(pointer.x, y - 28.0), vec2(64.0, 24.0));
+            let inside = pos2(left + 32.0, 0.0)..=pos2(right - 32.0, 0.0);
+            let x = place
+                .center()
+                .x
+                .clamp(inside.start().x, inside.end().x.max(inside.start().x));
+            let place = Rect::from_center_size(pos2(x, y - 28.0), place.size());
+            ui.painter()
+                .rect_filled(place, 12.0, Color32::from_black_alpha(170));
+            text(
+                ui,
+                place.center(),
+                Align2::CENTER_CENTER,
+                &label,
+                13.0,
+                Color32::WHITE,
+            );
+        }
+    }
+
+    fn audio_menu(
+        &mut self,
+        ui: &mut Ui,
+        corner: Pos2,
+        streams: &[&Stream],
+        current: Option<usize>,
+        actions: &mut Vec<Action>,
+    ) {
+        const ROW: f32 = 40.0;
+        let size = vec2(300.0, ROW * streams.len() as f32 + 16.0);
+        let menu = Rect::from_min_size(corner - vec2(size.x, size.y + 32.0), size);
+        ui.interact(menu, Id::unique("menu"), Sense::click());
+        ui.painter()
+            .rect_filled(menu, 12.0, Color32::from_black_alpha(215));
+        for (row, stream) in streams.iter().enumerate() {
+            let place = menu.min + vec2(0.0, 8.0 + ROW * row as f32);
+            let place = Rect::from_min_size(place, vec2(size.x, ROW));
+            let can_play = obstacle(stream).is_none();
+            let response = ui.interact(place, Id::unique(("audio", stream.index)), Sense::click());
+            if can_play && response.hovered() {
+                ui.painter().rect_filled(place, 0.0, HOVER);
+            }
+            if can_play && response.clicked() {
+                self.is_audio_menu_open = false;
+                actions.push(Action::Audio(stream.index));
+            }
+            if current == Some(stream.index) {
+                ui.painter()
+                    .circle_filled(place.left_center() + vec2(18.0, 0.0), 4.0, SOUND);
+            }
+            let mut label = describe(stream);
+            if !can_play {
+                label += ", no tracer";
+            }
+            let color = if can_play { Color32::WHITE } else { FAINT };
+            let place = place.left_center() + vec2(34.0, 0.0);
+            text(ui, place, Align2::LEFT_CENTER, &label, 14.0, color);
+        }
+    }
+}
+
+/// Language, title, codec and channels of a stream.
+fn describe(stream: &Stream) -> String {
+    let mut parts = Vec::new();
+    parts.extend(stream.language.clone());
+    parts.extend(stream.title.clone());
+    parts.push(stream.codec_name.clone());
+    parts.extend(stream.audio.as_ref().map(|audio| match audio.channels {
+        1 => "mono".into(),
+        2 => "stereo".into(),
+        channels => format!("{channels} channels"),
+    }));
+    parts.join(", ")
+}
+
+/// A time for people to read, such as 1:02:03.
+pub fn clock(nanos: i64) -> String {
+    let seconds = nanos.max(0) / 1_000_000_000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+fn text(ui: &Ui, place: Pos2, align: Align2, text: &str, size: f32, color: Color32) -> Rect {
+    ui.painter()
+        .text(place, align, text, FontId::proportional(size), color)
+}
+
+fn pill(ui: &Ui, place: Rect) {
+    ui.painter().rect_filled(place, HEIGHT / 2.0, PILL);
+}
+
+/// A round button without a picture. Returns whether it was clicked.
+fn button(ui: &Ui, place: Rect, name: &str) -> bool {
+    let response = ui.interact(place, Id::unique(name), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .circle_filled(place.center(), HEIGHT / 2.0 - 4.0, HOVER);
+    }
+    response.clicked()
+}
+
+/// A button with words on it, which starts at `min`.
+fn word_button(ui: &Ui, min: Pos2, label: &str, is_main: bool) -> (Rect, bool) {
+    let color = if is_main { Color32::WHITE } else { CREAM };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::proportional(15.0), color);
+    let place = Rect::from_min_size(min, vec2(galley.size().x + 36.0, 40.0));
+    let response = ui.interact(place, Id::unique(label), Sense::click());
+    let fill = match (is_main, response.hovered()) {
+        (true, false) => VIDEO,
+        (true, true) => Color32::from_rgb(0xff, 0x5a, 0x30),
+        (false, false) => Color32::from_white_alpha(20),
+        (false, true) => Color32::from_white_alpha(40),
+    };
+    ui.painter().rect_filled(place, 20.0, fill);
+    ui.painter()
+        .galley(place.center() - galley.size() / 2.0, galley, color);
+    (place, response.clicked())
+}
+
+/// Makes the picture darker behind the controls.
+fn shade(ui: &Ui, window: Rect) {
+    let gradient = |from: f32, to: f32, strength: u8| {
+        let mut mesh = egui::Mesh::default();
+        for (y, color) in [
+            (from, Color32::TRANSPARENT),
+            (to, Color32::from_black_alpha(strength)),
+        ] {
+            mesh.colored_vertex(pos2(window.left(), y), color);
+            mesh.colored_vertex(pos2(window.right(), y), color);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 2, 3);
+        ui.painter().add(mesh);
+    };
+    gradient(window.bottom() - 150.0, window.bottom(), 150);
+    gradient(window.top() + 90.0, window.top(), 130);
+}
+
+fn draw_play(ui: &Ui, center: Pos2) {
+    let points = [vec2(-6.0, -9.0), vec2(10.0, 0.0), vec2(-6.0, 9.0)].map(|by| center + by);
+    let shape = egui::Shape::convex_polygon(points.into(), Color32::WHITE, Stroke::NONE);
+    ui.painter().add(shape);
+}
+
+fn draw_pause(ui: &Ui, center: Pos2) {
+    for x in [-5.0, 5.0] {
+        let bar = Rect::from_center_size(center + vec2(x, 0.0), vec2(5.0, 18.0));
+        ui.painter().rect_filled(bar, 1.0, Color32::WHITE);
+    }
+}
+
+fn arc(center: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) -> egui::Shape {
+    let steps = 16;
+    let point = |step: i32| {
+        let angle = from + (to - from) * step as f32 / steps as f32;
+        center + radius * Vec2::angled(angle)
+    };
+    egui::Shape::line((0..=steps).map(point).collect(), stroke)
+}
+
+fn draw_speaker(ui: &Ui, center: Pos2, level: f32) {
+    let white = Color32::WHITE;
+    let painter = ui.painter();
+    let body = Rect::from_min_max(center + vec2(-10.0, -4.0), center + vec2(-5.0, 4.0));
+    painter.rect_filled(body, 1.0, white);
+    let cone = [
+        vec2(-6.0, -4.0),
+        vec2(0.0, -9.0),
+        vec2(0.0, 9.0),
+        vec2(-6.0, 4.0),
+    ];
+    let cone = cone.map(|by| center + by).to_vec();
+    painter.add(egui::Shape::convex_polygon(cone, white, Stroke::NONE));
+    let stroke = Stroke::new(2.0, white);
+    if level <= 0.0 {
+        painter.line_segment([center + vec2(4.0, -4.0), center + vec2(11.0, 4.0)], stroke);
+        painter.line_segment([center + vec2(4.0, 4.0), center + vec2(11.0, -4.0)], stroke);
+        return;
+    }
+    painter.add(arc(center + vec2(1.0, 0.0), 4.5, -1.0, 1.0, stroke));
+    if level > 0.5 {
+        painter.add(arc(center + vec2(1.0, 0.0), 9.0, -1.0, 1.0, stroke));
+    }
+}
+
+fn draw_fullscreen(ui: &Ui, center: Pos2, is_on: bool) {
+    let stroke = Stroke::new(2.0, Color32::WHITE);
+    let (corner, arm) = if is_on { (4.0, 5.0) } else { (9.0, -5.0) };
+    for sign in [
+        vec2(-1.0, -1.0),
+        vec2(1.0, -1.0),
+        vec2(1.0, 1.0),
+        vec2(-1.0, 1.0),
+    ] {
+        let tip = center + sign * corner;
+        let points = vec![
+            tip + vec2(sign.x * arm, 0.0),
+            tip,
+            tip + vec2(0.0, sign.y * arm),
+        ];
+        ui.painter().add(egui::Shape::line(points, stroke));
+    }
+}
+
+/// A signal with a peak, and the number of gaps if there are any.
+fn draw_tracer(ui: &Ui, center: Pos2, gaps: usize) {
+    let points = [
+        (-10.0, 2.0),
+        (-5.0, 2.0),
+        (-2.0, -8.0),
+        (3.0, 8.0),
+        (6.0, 2.0),
+        (10.0, 2.0),
+    ];
+    let points = points.map(|(x, y)| center + vec2(x, y)).to_vec();
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(2.0, Color32::WHITE)));
+    if gaps > 0 {
+        let place = center + vec2(11.0, -11.0);
+        ui.painter().circle_filled(place, 8.0, WARNING);
+        let label = if gaps > 9 {
+            "9+".into()
+        } else {
+            gaps.to_string()
+        };
+        text(ui, place, Align2::CENTER_CENTER, &label, 11.0, DARK);
+    }
+}
+
+fn draw_note(ui: &Ui, center: Pos2) {
+    let stroke = Stroke::new(2.0, Color32::WHITE);
+    let painter = ui.painter();
+    painter.line_segment(
+        [center + vec2(-3.0, 6.0), center + vec2(-3.0, -8.0)],
+        stroke,
+    );
+    painter.line_segment([center + vec2(8.0, 4.0), center + vec2(8.0, -10.0)], stroke);
+    painter.line_segment(
+        [center + vec2(-3.0, -8.0), center + vec2(8.0, -10.0)],
+        stroke,
+    );
+    painter.circle_filled(center + vec2(-6.0, 6.0), 3.5, Color32::WHITE);
+    painter.circle_filled(center + vec2(5.0, 4.0), 3.5, Color32::WHITE);
+}
+
+fn spinner(ui: &Ui, center: Pos2) {
+    let start = ui.input(|input| input.time) as f32 * 5.0;
+    ui.painter().add(arc(
+        center,
+        24.0,
+        start,
+        start + 4.5,
+        Stroke::new(4.0, Color32::WHITE),
+    ));
+    ui.ctx().request_repaint();
+}
+
+fn start_screen(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
+    let center = window.center();
+    let logo = Rect::from_center_size(center - vec2(0.0, 92.0), vec2(96.0, 68.0));
+    ui.painter().rect_filled(logo, 20.0, VIDEO);
+    let points = [vec2(-12.0, -17.0), vec2(18.0, 0.0), vec2(-12.0, 17.0)];
+    let points = points.map(|by| logo.center() + by).to_vec();
+    ui.painter()
+        .add(egui::Shape::convex_polygon(points, CREAM, Stroke::NONE));
+    let place = center - vec2(0.0, 20.0);
+    text(
+        ui,
+        place,
+        Align2::CENTER_CENTER,
+        "Drop a video here",
+        24.0,
+        CREAM,
+    );
+    let (hint, color) = match view.error {
+        Some(error) => (format!("{}: {error}", view.name), WARNING),
+        None => ("MKV, WebM, MP4 or MOV".into(), FAINT),
+    };
+    let font = FontId::proportional(15.0);
+    let galley = ui
+        .painter()
+        .layout(hint, font, color, (window.width() - 48.0).max(100.0));
+    let place = center + vec2(-galley.size().x / 2.0, 4.0);
+    let below = place.y + galley.size().y + 20.0;
+    ui.painter().galley(place, galley, color);
+    if word_button(ui, pos2(center.x - 74.0, below), "Open file, Ctrl+O", true).1 {
+        actions.push(Action::OpenFile);
+    }
+}
+
+/// Tells which tracer stopped, and on what.
+fn gap_screen(ui: &Ui, window: Rect, player: &Player, gap: &Gap, actions: &mut Vec<Action>) {
+    let width = (window.width() - 48.0).clamp(200.0, 560.0);
+    let title = match gap.tracer {
+        Some(tracer) => format!("{tracer} cannot play this yet"),
+        None => format!("There is no tracer for {} yet", gap.codec),
+    };
+    let detail = match gap.tracer {
+        Some(_) => format!("{}, {}: {}", gap.codec, gap.kind.label(), gap.what),
+        None => "The container is fine, but nothing can decode the pictures.".into(),
+    };
+    let has_sound = player
+        .streams()
+        .iter()
+        .any(|stream| stream.kind == StreamKind::Audio);
+    let rest = match player.audio() {
+        Some(_) => "The sound plays on.",
+        None if has_sound => "The sound cannot be played either.",
+        None => "The file has no sound.",
+    };
+    let layout = |words: String, size, color| {
+        ui.painter()
+            .layout(words, FontId::proportional(size), color, width - 64.0)
+    };
+    let title = layout(title, 22.0, CREAM);
+    let detail = layout(detail, 15.0, WARNING);
+    let rest = layout(rest.into(), 15.0, FAINT);
+    let height = title.size().y + detail.size().y + rest.size().y + 24.0 + 20.0 + 40.0 + 56.0;
+    // The controls need the lower part.
+    let center = window.center() - vec2(0.0, 40.0);
+    let card = Rect::from_center_size(center, vec2(width, height));
+    ui.painter().rect_filled(card, 20.0, DARK);
+    let border = Stroke::new(1.0, Color32::from_white_alpha(26));
+    ui.painter()
+        .rect_stroke(card, 20.0, border, StrokeKind::Inside);
+    let mut place = card.min + vec2(32.0, 28.0);
+    for (galley, space) in [(title, 12.0), (detail, 12.0), (rest, 20.0)] {
+        let next = place.y + galley.size().y + space;
+        ui.painter().galley(place, galley, CREAM);
+        place.y = next;
+    }
+    let (copy, is_clicked) = word_button(ui, place, "Copy gap list", true);
+    if is_clicked {
+        actions.push(Action::Copy(player.gaps().report()));
+    }
+    if word_button(
+        ui,
+        copy.right_top() + vec2(10.0, 0.0),
+        "Open another file",
+        false,
+    )
+    .1
+    {
+        actions.push(Action::OpenFile);
+    }
+}
+
+/// Shows which tracer does what, and all gaps in the file.
+fn panel(ui: &mut Ui, window: Rect, player: &Player, actions: &mut Vec<Action>) {
+    let width = 400.0f32.min(window.width() - 2.0 * EDGE);
+    let bottom = window.bottom() - EDGE - HEIGHT - 48.0;
+    let place = Rect::from_min_max(
+        pos2(window.right() - EDGE - width, window.top() + 48.0),
+        pos2(window.right() - EDGE, bottom.max(window.top() + 120.0)),
+    );
+    ui.interact(place, Id::unique("panel area"), Sense::click());
+    ui.painter()
+        .rect_filled(place, 16.0, Color32::from_black_alpha(205));
+    let inside = place.shrink(18.0);
+    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+    let ui = &mut content;
+    let words = |ui: &mut Ui, words: String, size: f32, color: Color32| {
+        ui.label(egui::RichText::new(words).size(size).color(color));
+    };
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            words(ui, "Tracers".into(), 18.0, CREAM);
+            words(
+                ui,
+                format!("container: {}", player.container()),
+                13.0,
+                FAINT,
+            );
+            for stream in player.streams() {
+                let color = match stream.kind {
+                    StreamKind::Video => VIDEO,
+                    StreamKind::Audio => SOUND,
+                    StreamKind::Subtitle => SUBTITLES,
+                    StreamKind::Other => continue,
+                };
+                let tracer = match obstacle(stream) {
+                    None if stream.kind == StreamKind::Subtitle => "not shown yet",
+                    None => stream.codec.tracer().unwrap_or("the player itself"),
+                    Some(_) => "gap",
+                };
+                words(ui, format!("{}: {tracer}", describe(stream)), 13.0, color);
+            }
+            words(
+                ui,
+                format!("dropped pictures: {}", player.dropped()),
+                13.0,
+                FAINT,
+            );
+            if !player.is_heard() && player.audio().is_some() {
+                words(
+                    ui,
+                    "no sound card, or it cannot be used".into(),
+                    13.0,
+                    WARNING,
+                );
+            }
+            ui.add_space(10.0);
+            let gaps = player.gaps();
+            words(ui, "Gaps in this file".into(), 18.0, CREAM);
+            if gaps.list().is_empty() {
+                words(ui, "None so far".into(), 13.0, FAINT);
+                return;
+            }
+            for gap in gaps.list() {
+                let tracer = gap
+                    .tracer
+                    .map_or(String::new(), |tracer| format!("{tracer}, "));
+                words(
+                    ui,
+                    format!("{tracer}{}, {}", gap.codec, gap.kind.label()),
+                    14.0,
+                    WARNING,
+                );
+                let mut detail = gap.what.clone();
+                if let Some(first) = gap.first {
+                    detail += &format!(", first at {}", clock(first));
+                }
+                if gap.count > 1 {
+                    detail += &format!(", {} times", gap.count);
+                }
+                words(ui, detail, 13.0, FAINT);
+            }
+            ui.add_space(8.0);
+            let (place, is_clicked) = word_button(ui, ui.cursor().min, "Copy list", false);
+            ui.allocate_rect(place, Sense::hover());
+            if is_clicked {
+                actions.push(Action::Copy(gaps.report()));
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_times() {
+        assert_eq!(clock(0), "0:00");
+        assert_eq!(clock(754_900_000_000), "12:34");
+        assert_eq!(clock(3_723_000_000_000), "1:02:03");
+        assert_eq!(clock(-5), "0:00");
+    }
+}
