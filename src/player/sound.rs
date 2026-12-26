@@ -103,7 +103,7 @@ impl Work<'_> {
     fn report(&self, trouble: Trouble, time: Option<i64>) {
         let State { gaps, audio, .. } = &mut *self.shared.lock();
         if let Some(stream) = &audio.stream {
-            gaps.add_trouble(stream, trouble, time);
+            gaps.add_trouble(stream, trouble, time, None);
         }
     }
 

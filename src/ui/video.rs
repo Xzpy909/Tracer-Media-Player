@@ -1,5 +1,7 @@
 //! Draws pictures with the graphics card.
 
+use std::ops::Range;
+
 use wgpu::util::DeviceExt;
 
 use crate::media::{Color, Picture, Samples, VideoFormat};
@@ -192,15 +194,19 @@ impl VideoRenderer {
     }
 
     /// Draws the picture as large as possible in the middle of the window,
-    /// which has a `size` in pixels.
+    /// which has a `size` in pixels. Only what is in `columns` is drawn.
     pub fn draw(
         &self,
         device: &wgpu::Device,
         pass: &mut wgpu::RenderPass<'_>,
         size: (u32, u32),
         format: Option<&VideoFormat>,
+        columns: Range<u32>,
     ) {
         let Some(rgb) = &self.rgb else { return };
+        if columns.is_empty() {
+            return;
+        }
         let from = (self.size.0 as f32, self.size.1 as f32);
         let quarters = format.map_or(0, |format| format.rotation / 90 % 4);
         let aspect = format.map_or(1.0, |format| format.pixel_aspect);
@@ -237,9 +243,11 @@ impl VideoRenderer {
             ],
         });
         pass.set_viewport(to[0], to[1], to[2], to[3], 0.0, 1.0);
+        pass.set_scissor_rect(columns.start, 0, columns.end - columns.start, size.1);
         pass.set_pipeline(&self.scale);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+        pass.set_scissor_rect(0, 0, size.0, size.1);
         pass.set_viewport(0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0);
     }
 }

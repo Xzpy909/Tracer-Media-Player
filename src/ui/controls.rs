@@ -1,27 +1,32 @@
 //! The controls on top of the video, and what is shown without a video.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use egui::{
     Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
+use super::compare::{Comparison, Look};
+use super::folder::FolderCheck;
 use crate::gaps::Gap;
 use crate::media::{Stream, StreamKind, obstacle};
 use crate::player::Player;
 
 const PILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 107);
-const HOVER: Color32 = Color32::from_rgba_premultiplied(28, 28, 28, 28);
-const CREAM: Color32 = Color32::from_rgb(0xff, 0xf1, 0xcf);
-const FAINT: Color32 = Color32::from_rgb(0xb8, 0xae, 0xa4);
-const DARK: Color32 = Color32::from_rgb(0x1f, 0x1a, 0x17);
-const VIDEO: Color32 = Color32::from_rgb(0xf0, 0x44, 0x1c);
+pub(super) const HOVER: Color32 = Color32::from_rgba_premultiplied(28, 28, 28, 28);
+pub(super) const CREAM: Color32 = Color32::from_rgb(0xff, 0xf1, 0xcf);
+pub(super) const FAINT: Color32 = Color32::from_rgb(0xb8, 0xae, 0xa4);
+pub(super) const DARK: Color32 = Color32::from_rgb(0x1f, 0x1a, 0x17);
+pub(super) const VIDEO: Color32 = Color32::from_rgb(0xf0, 0x44, 0x1c);
 const SOUND: Color32 = Color32::from_rgb(0xff, 0xcc, 0x12);
 const SUBTITLES: Color32 = Color32::from_rgb(0x12, 0xd6, 0xc8);
-const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x2b);
+pub(super) const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x2b);
 
 /// Height of a pill, and of the buttons in it.
 const HEIGHT: f32 = 48.0;
 /// Distance from the edge of the window.
-const EDGE: f32 = 12.0;
+pub(super) const EDGE: f32 = 12.0;
 
 /// What a click asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +41,22 @@ pub enum Action {
     Audio(usize),
     OpenFile,
     Copy(String),
+    /// Writes a text to a file of the user's choice.
+    Save(String),
+    /// Opens a file at a time in nanoseconds.
+    Open(PathBuf, i64),
+    ChooseFolder,
+    /// Checks a folder, and whether to check whole files.
+    CheckFolder(PathBuf, bool),
+    ShowFolder,
+    CloseFolder,
+    ToggleCompare,
+    /// Goes to the next difference, or to the one before.
+    Difference(bool),
+    Tolerance(u32),
+    ToggleLook,
+    /// Moves the border between both pictures, from 0 to 1.
+    Split(f32),
 }
 
 /// What the controls need to know besides the player.
@@ -49,6 +70,9 @@ pub struct View<'a> {
     pub opacity: f32,
     /// Why the last file could not be opened.
     pub error: Option<&'a str>,
+    pub comparison: Option<&'a Comparison>,
+    /// Whether there is a checked folder to go back to.
+    pub has_folder: bool,
 }
 
 /// What stays the same between two frames.
@@ -68,14 +92,32 @@ impl Controls {
     }
 
     /// Draws everything, and returns what was asked for.
-    pub fn show(&mut self, ui: &mut Ui, player: Option<&Player>, view: &View) -> Vec<Action> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        player: Option<&Player>,
+        folder: Option<&mut FolderCheck>,
+        view: &View,
+    ) -> Vec<Action> {
         let mut actions = Vec::new();
         let window = ui.max_rect();
+        if let Some(folder) = folder {
+            folder.show(ui, window, &mut actions);
+            return actions;
+        }
         let Some(player) = player else {
             start_screen(ui, window, view, &mut actions);
             return actions;
         };
-        let background = ui.interact(window, Id::unique("video"), Sense::click());
+        let background = ui.interact(window, Id::unique("video"), Sense::click_and_drag());
+        if let Some(comparison) = view.comparison
+            && comparison.look == Look::Split
+            && background.dragged()
+            && let Some(pointer) = background.interact_pointer_pos()
+        {
+            let split = (pointer.x - window.left()) / window.width();
+            actions.push(Action::Split(split.clamp(0.0, 1.0)));
+        }
         if background.double_clicked() {
             // The first of the two clicks already changed this.
             actions.push(Action::TogglePlay);
@@ -104,8 +146,17 @@ impl Controls {
                 FAINT,
             );
         }
+        if let Some(comparison) = view.comparison {
+            let shown = player.current().map(|shown| &**shown);
+            comparison.show(ui, window, shown, player.is_playing(), &mut actions);
+        }
         if view.is_panel_open {
-            panel(ui, window, player, &mut actions);
+            let top = if view.comparison.is_some() {
+                164.0
+            } else {
+                48.0
+            };
+            panel(ui, window, top, player, &mut actions);
         }
         if view.opacity > 0.0 {
             ui.multiply_opacity(view.opacity);
@@ -124,15 +175,19 @@ impl Controls {
     ) {
         shade(ui, window);
         let name = window.min + vec2(EDGE + 8.0, EDGE + 10.0);
-        let width = window.width() - 2.0 * EDGE - 16.0;
-        let font = FontId::proportional(17.0);
-        let mut job = egui::text::LayoutJob::simple_singleline(view.name.into(), font, CREAM);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let mut width = window.width() - 2.0 * EDGE - 16.0;
+        if view.has_folder {
+            let place = pos2(window.right() - EDGE - 150.0, window.top() + EDGE - 6.0);
+            width -= 160.0;
+            if word_button(ui, place, "Back to folder", false).1 {
+                actions.push(Action::ShowFolder);
+            }
+        }
+        let galley = layout_line(ui, view.name, 17.0, CREAM, width);
         ui.painter().galley(name, galley, CREAM);
 
         let top = window.bottom() - EDGE - HEIGHT;
-        self.seek_bar(ui, window, top - 16.0, player, actions);
+        self.seek_bar(ui, window, top - 16.0, player, view, actions);
 
         // From the left: play, volume, time.
         let mut left = window.left() + EDGE;
@@ -190,7 +245,7 @@ impl Controls {
             .iter()
             .filter(|stream| stream.kind == StreamKind::Audio);
         let audio: Vec<&Stream> = audio.collect();
-        let count = 2 + usize::from(audio.len() > 1);
+        let count = 3 + usize::from(audio.len() > 1);
         let group = Rect::from_min_max(
             pos2(window.right() - EDGE - HEIGHT * count as f32, top),
             pos2(window.right() - EDGE, top + HEIGHT),
@@ -220,11 +275,15 @@ impl Controls {
         }
         let gaps = player.gaps().list().len();
         draw_tracer(ui, place(1).center(), gaps);
+        if button(ui, place(2), "compare") {
+            actions.push(Action::ToggleCompare);
+        }
+        draw_compare(ui, place(2).center(), view.comparison.is_some());
         if audio.len() > 1 {
-            if button(ui, place(2), "audio") {
+            if button(ui, place(3), "audio") {
                 self.is_audio_menu_open = !self.is_audio_menu_open;
             }
-            draw_note(ui, place(2).center());
+            draw_note(ui, place(3).center());
             if self.is_audio_menu_open {
                 self.audio_menu(ui, group.right_top(), &audio, player.audio(), actions);
             }
@@ -240,6 +299,7 @@ impl Controls {
         window: Rect,
         y: f32,
         player: &Player,
+        view: &View,
         actions: &mut Vec<Action>,
     ) {
         let duration = player.duration();
@@ -276,11 +336,31 @@ impl Controls {
             .rect_filled(line, height / 2.0, Color32::from_white_alpha(60));
         ui.painter()
             .rect_filled(line.with_max_x(end), height / 2.0, VIDEO);
+        let x_at = |time: i64| {
+            left + (right - left) * (time as f64 / duration as f64).clamp(0.0, 1.0) as f32
+        };
         for gap in player.gaps().list() {
             let Some(first) = gap.first else { continue };
-            let x = left + (right - left) * (first as f64 / duration as f64).min(1.0) as f32;
-            let mark = Rect::from_center_size(pos2(x, y), vec2(3.0, height + 6.0));
+            let mark = Rect::from_center_size(pos2(x_at(first), y), vec2(3.0, height + 6.0));
             ui.painter().rect_filled(mark, 1.0, WARNING);
+        }
+        if let Some(comparison) = view.comparison {
+            // How far it is, on a line of its own.
+            let line = Rect::from_min_max(pos2(left, y - 12.0), pos2(right, y - 9.0));
+            let done = line.with_max_x(x_at(comparison.reached()));
+            ui.painter()
+                .rect_filled(line, 1.0, Color32::from_white_alpha(40));
+            ui.painter().rect_filled(done, 1.0, SUBTITLES);
+            let mut last = f32::NEG_INFINITY;
+            for time in comparison.differences() {
+                let x = x_at(time);
+                // Thousands of marks at the same place look like one.
+                if x - last >= 1.0 {
+                    let mark = Rect::from_center_size(pos2(x, y - 10.5), vec2(2.0, 9.0));
+                    ui.painter().rect_filled(mark, 0.0, WARNING);
+                    last = x;
+                }
+            }
         }
         let radius = if is_active { 8.0 } else { 6.0 };
         ui.painter().circle_filled(pos2(end, y), radius, VIDEO);
@@ -372,9 +452,30 @@ pub fn clock(nanos: i64) -> String {
     }
 }
 
-fn text(ui: &Ui, place: Pos2, align: Align2, text: &str, size: f32, color: Color32) -> Rect {
+pub(super) fn text(
+    ui: &Ui,
+    place: Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+) -> Rect {
     ui.painter()
         .text(place, align, text, FontId::proportional(size), color)
+}
+
+/// Words on one line, which are cut if they are too long.
+pub(super) fn layout_line(
+    ui: &Ui,
+    words: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
+    let font = FontId::proportional(size);
+    let mut job = egui::text::LayoutJob::simple_singleline(words.into(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
 fn pill(ui: &Ui, place: Rect) {
@@ -392,7 +493,7 @@ fn button(ui: &Ui, place: Rect, name: &str) -> bool {
 }
 
 /// A button with words on it, which starts at `min`.
-fn word_button(ui: &Ui, min: Pos2, label: &str, is_main: bool) -> (Rect, bool) {
+pub(super) fn word_button(ui: &Ui, min: Pos2, label: &str, is_main: bool) -> (Rect, bool) {
     let color = if is_main { Color32::WHITE } else { CREAM };
     let galley = ui
         .painter()
@@ -521,6 +622,17 @@ fn draw_tracer(ui: &Ui, center: Pos2, gaps: usize) {
     }
 }
 
+/// Two halves of a picture.
+fn draw_compare(ui: &Ui, center: Pos2, is_on: bool) {
+    let color = if is_on { SUBTITLES } else { Color32::WHITE };
+    let frame = Rect::from_center_size(center, vec2(20.0, 15.0));
+    let stroke = Stroke::new(2.0, color);
+    ui.painter()
+        .rect_stroke(frame, 2.0, stroke, StrokeKind::Middle);
+    ui.painter()
+        .rect_filled(frame.with_min_x(center.x), 0.0, color);
+}
+
 fn draw_note(ui: &Ui, center: Pos2) {
     let stroke = Stroke::new(2.0, Color32::WHITE);
     let painter = ui.painter();
@@ -562,7 +674,7 @@ fn start_screen(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
         ui,
         place,
         Align2::CENTER_CENTER,
-        "Drop a video here",
+        "Drop a video or a folder here",
         24.0,
         CREAM,
     );
@@ -577,8 +689,11 @@ fn start_screen(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
     let place = center + vec2(-galley.size().x / 2.0, 4.0);
     let below = place.y + galley.size().y + 20.0;
     ui.painter().galley(place, galley, color);
-    if word_button(ui, pos2(center.x - 74.0, below), "Open file, Ctrl+O", true).1 {
+    if word_button(ui, pos2(center.x - 164.0, below), "Open file, Ctrl+O", true).1 {
         actions.push(Action::OpenFile);
+    }
+    if word_button(ui, pos2(center.x + 6.0, below), "Check a folder", false).1 {
+        actions.push(Action::ChooseFolder);
     }
 }
 
@@ -640,12 +755,12 @@ fn gap_screen(ui: &Ui, window: Rect, player: &Player, gap: &Gap, actions: &mut V
 }
 
 /// Shows which tracer does what, and all gaps in the file.
-fn panel(ui: &mut Ui, window: Rect, player: &Player, actions: &mut Vec<Action>) {
+fn panel(ui: &mut Ui, window: Rect, top: f32, player: &Player, actions: &mut Vec<Action>) {
     let width = 400.0f32.min(window.width() - 2.0 * EDGE);
     let bottom = window.bottom() - EDGE - HEIGHT - 48.0;
     let place = Rect::from_min_max(
-        pos2(window.right() - EDGE - width, window.top() + 48.0),
-        pos2(window.right() - EDGE, bottom.max(window.top() + 120.0)),
+        pos2(window.right() - EDGE - width, window.top() + top),
+        pos2(window.right() - EDGE, bottom.max(window.top() + top + 72.0)),
     );
     ui.interact(place, Id::unique("panel area"), Sense::click());
     ui.painter()
@@ -666,19 +781,28 @@ fn panel(ui: &mut Ui, window: Rect, player: &Player, actions: &mut Vec<Action>) 
                 13.0,
                 FAINT,
             );
+            decode_graph(ui, player);
             for stream in player.streams() {
                 let color = match stream.kind {
                     StreamKind::Video => VIDEO,
                     StreamKind::Audio => SOUND,
-                    StreamKind::Subtitle => SUBTITLES,
-                    StreamKind::Other => continue,
+                    StreamKind::Subtitle if obstacle(stream).is_some() => SUBTITLES,
+                    _ => continue,
                 };
                 let tracer = match obstacle(stream) {
-                    None if stream.kind == StreamKind::Subtitle => "not shown yet",
                     None => stream.codec.tracer().unwrap_or("the player itself"),
                     Some(_) => "gap",
                 };
                 words(ui, format!("{}: {tracer}", describe(stream)), 13.0, color);
+            }
+            let subtitles = player
+                .streams()
+                .iter()
+                .filter(|stream| stream.kind == StreamKind::Subtitle && obstacle(stream).is_none());
+            let count = subtitles.count();
+            if count > 0 {
+                let line = format!("{count} subtitles with a tracer, which are not shown yet");
+                words(ui, line, 13.0, SUBTITLES);
             }
             words(
                 ui,
@@ -721,12 +845,45 @@ fn panel(ui: &mut Ui, window: Rect, player: &Player, actions: &mut Vec<Action>) 
                 words(ui, detail, 13.0, FAINT);
             }
             ui.add_space(8.0);
-            let (place, is_clicked) = word_button(ui, ui.cursor().min, "Copy list", false);
-            ui.allocate_rect(place, Sense::hover());
-            if is_clicked {
+            let (copy, is_copied) = word_button(ui, ui.cursor().min, "Copy report", false);
+            let next = copy.right_top() + vec2(8.0, 0.0);
+            let (save, is_saved) = word_button(ui, next, "Save report", false);
+            ui.allocate_rect(copy.union(save), Sense::hover());
+            if is_copied {
                 actions.push(Action::Copy(gaps.report()));
             }
+            if is_saved {
+                actions.push(Action::Save(gaps.report()));
+            }
         });
+}
+
+/// A bar for each of the last pictures, as high as the time it took to decode.
+fn decode_graph(ui: &mut Ui, player: &Player) {
+    let times = player.decode_times();
+    let (Some(shown), Some(&last)) = (player.current(), times.last()) else {
+        return;
+    };
+    let budget = (shown.end - shown.time) as f32 / 1e6;
+    let average = times.iter().sum::<f32>() / times.len() as f32;
+    let label =
+        format!("decoding: {average:.1} ms per picture, last {last:.1} ms, limit {budget:.1} ms");
+    ui.label(egui::RichText::new(label).size(13.0).color(FAINT));
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+    ui.painter()
+        .rect_filled(area, 4.0, Color32::from_white_alpha(12));
+    let step = area.width() / times.len().max(60) as f32;
+    // The line for the limit goes through the middle.
+    let height_of = |time: f32| (time / (2.0 * budget)).min(1.0) * area.height();
+    for (index, &time) in times.iter().enumerate() {
+        let left = area.left() + step * index as f32;
+        let top = area.bottom() - height_of(time).max(1.0);
+        let bar = Rect::from_min_max(pos2(left, top), pos2(left + step * 0.75, area.bottom()));
+        let color = if time > budget { WARNING } else { SUBTITLES };
+        ui.painter().rect_filled(bar, 0.0, color);
+    }
+    let stroke = Stroke::new(1.0, CREAM);
+    ui.painter().hline(area.x_range(), area.center().y, stroke);
 }
 
 #[cfg(test)]

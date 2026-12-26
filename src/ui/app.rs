@@ -11,7 +11,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use super::compare::{Comparison, Look};
 use super::controls::{Action, Controls, View};
+use super::folder::FolderCheck;
 use super::video::{VideoRenderer, shape_of};
 use crate::media::StreamKind;
 use crate::player::Player;
@@ -36,6 +38,7 @@ pub struct Options {
 enum Message {
     /// There is something new to see.
     Wake,
+    /// A file, or a folder to check.
     Open(PathBuf),
 }
 
@@ -70,6 +73,12 @@ struct Open {
     egui: egui_winit::State,
     renderer: egui_wgpu::Renderer,
     video: VideoRenderer,
+    /// What stands next to the picture of the tracer.
+    other: VideoRenderer,
+    comparison: Option<Comparison>,
+    folder: Option<FolderCheck>,
+    is_folder_shown: bool,
+    path: PathBuf,
     controls: Controls,
     window: Arc<Window>,
     proxy: EventLoopProxy<Message>,
@@ -159,7 +168,7 @@ impl ApplicationHandler<Message> for App {
         match Open::new(events, self.proxy.clone()) {
             Ok(mut open) => {
                 if let Some(file) = self.options.file.take() {
-                    open.open_file(&file, self.options.start, !self.options.is_paused);
+                    open.open_path(&file, self.options.start, !self.options.is_paused);
                 }
                 self.open = Some(open);
             }
@@ -180,7 +189,7 @@ impl ApplicationHandler<Message> for App {
         let Some(open) = &mut self.open else { return };
         match message {
             Message::Wake => open.wake(),
-            Message::Open(path) => open.open_file(&path, 0, true),
+            Message::Open(path) => open.open_path(&path, 0, true),
         }
     }
 
@@ -227,6 +236,7 @@ impl Open {
         let format = graphics.config.format;
         let renderer = egui_wgpu::Renderer::new(&graphics.device, format, Default::default());
         let video = VideoRenderer::new(&graphics.device, format);
+        let other = VideoRenderer::new(&graphics.device, format);
         window.set_visible(true);
         window.request_redraw();
         Ok(Open {
@@ -235,6 +245,11 @@ impl Open {
             egui,
             renderer,
             video,
+            other,
+            comparison: None,
+            folder: None,
+            is_folder_shown: false,
+            path: PathBuf::new(),
             controls: Controls::default(),
             window,
             proxy,
@@ -251,10 +266,32 @@ impl Open {
         })
     }
 
+    /// Opens a file, or checks a folder.
+    fn open_path(&mut self, path: &Path, start: i64, plays: bool) {
+        if path.is_dir() {
+            self.act(Action::CheckFolder(path.to_owned(), false));
+        } else {
+            self.open_file(path, start, plays);
+        }
+    }
+
+    /// Something for other threads to call when there is news.
+    fn waker(&self) -> impl Fn() + Send + Sync + 'static {
+        let proxy = self.proxy.clone();
+        move || {
+            // It only fails when the window is gone.
+            let _ = proxy.send_event(Message::Wake);
+        }
+    }
+
     fn open_file(&mut self, path: &Path, start: i64, plays: bool) {
         // The old one has to stop first.
         self.player = None;
+        self.comparison = None;
+        self.is_folder_shown = false;
+        self.path = path.to_owned();
         self.video.clear();
+        self.other.clear();
         self.controls = Controls::default();
         self.error = None;
         self.name = path
@@ -263,12 +300,7 @@ impl Open {
             .to_string_lossy()
             .into_owned();
         self.active = Instant::now();
-        let proxy = self.proxy.clone();
-        let wake = move || {
-            // It only fails when the window is gone.
-            let _ = proxy.send_event(Message::Wake);
-        };
-        match Player::open(path, start, wake) {
+        match Player::open(path, start, self.waker()) {
             Ok(mut player) => {
                 if plays {
                     player.play();
@@ -396,11 +428,38 @@ impl Open {
         }
     }
 
+    /// Gets FFmpeg's version of the picture, while paused.
+    fn advance_comparison(&mut self) {
+        let (Some(comparison), Some(player)) = (&mut self.comparison, &self.player) else {
+            return;
+        };
+        let Some(shown) = player.current().filter(|_| !player.is_playing()) else {
+            return self.other.clear();
+        };
+        let is_new = comparison.update(shown);
+        let answer = comparison.answer(shown.time);
+        let versions = answer.and_then(|answer| answer.result.as_ref().ok());
+        let picture = versions.and_then(|versions| match comparison.look {
+            Look::Split => Some(&versions.reference),
+            Look::Difference => versions.difference.as_ref(),
+        });
+        let Some(picture) = picture else {
+            return self.other.clear();
+        };
+        if is_new || !self.other.has_picture() {
+            let mut streams = player.streams().iter();
+            let format = streams.find_map(|stream| stream.video.as_ref());
+            let color = format.map_or(crate::media::Color::UNKNOWN, |video| video.color);
+            let Graphics { device, queue, .. } = &self.graphics;
+            self.other.set_picture(device, queue, picture, color);
+        }
+    }
+
     fn handle(&mut self, event: WindowEvent) {
         match &event {
             WindowEvent::Resized(size) => self.graphics.resize(*size),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::DroppedFile(path) => return self.open_file(&path.clone(), 0, true),
+            WindowEvent::DroppedFile(path) => return self.open_path(&path.clone(), 0, true),
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     self.press(event);
@@ -435,7 +494,22 @@ impl Open {
         match event.logical_key.as_ref() {
             Key::Character("o" | "O") if is_control => self.act(Action::OpenFile),
             Key::Character("i" | "I") if is_control => self.act(Action::TogglePanel),
+            Key::Character("d" | "D") if is_control => self.act(Action::ToggleCompare),
             _ if is_control || self.modifiers.alt_key() => return,
+            _ if self.is_folder_shown => {
+                if event.logical_key == Key::Named(NamedKey::Escape) {
+                    self.act(Action::CloseFolder);
+                }
+            }
+            Key::Character("n" | "N") if self.comparison.is_some() => {
+                self.act(Action::Difference(true));
+            }
+            Key::Character("p" | "P") if self.comparison.is_some() => {
+                self.act(Action::Difference(false));
+            }
+            Key::Character("d" | "D") if self.comparison.is_some() => {
+                self.act(Action::ToggleLook);
+            }
             Key::Named(NamedKey::Space) | Key::Character("k" | "K") if !event.repeat => {
                 self.act(Action::TogglePlay);
             }
@@ -504,6 +578,63 @@ impl Open {
             }
             Action::OpenFile => self.ask_for_file(),
             Action::Copy(text) => self.egui.set_clipboard_text(text),
+            Action::Save(text) => self.ask_where_to_save(text),
+            Action::Open(path, start) => {
+                // It waits at the place where something is wrong.
+                self.open_file(&path, start, false);
+            }
+            Action::ChooseFolder => self.ask_for_folder(),
+            Action::CheckFolder(folder, is_whole) => {
+                self.player.iter_mut().for_each(Player::pause);
+                self.folder = Some(FolderCheck::start(&folder, is_whole, self.waker()));
+                self.is_folder_shown = true;
+            }
+            Action::ShowFolder => {
+                self.player.iter_mut().for_each(Player::pause);
+                self.is_folder_shown = true;
+            }
+            Action::CloseFolder => {
+                self.folder = None;
+                self.is_folder_shown = false;
+            }
+            Action::ToggleCompare => {
+                self.other.clear();
+                if self.comparison.take().is_none()
+                    && let Some(player) = &mut self.player
+                {
+                    player.pause();
+                    self.comparison = Some(Comparison::start(&self.path, self.waker()));
+                }
+            }
+            Action::Difference(is_forward) => {
+                if let (Some(comparison), Some(player)) = (&self.comparison, &mut self.player) {
+                    let shown = player.current().map(|shown| shown.time);
+                    let time = shown.unwrap_or_else(|| player.position());
+                    if let Some(time) = comparison.neighbor(time, is_forward) {
+                        player.pause();
+                        player.seek(time);
+                    }
+                }
+            }
+            Action::Tolerance(tolerance) => {
+                if let Some(comparison) = &mut self.comparison {
+                    comparison.tolerance = tolerance;
+                }
+            }
+            Action::ToggleLook => {
+                self.other.clear();
+                if let Some(comparison) = &mut self.comparison {
+                    comparison.look = match comparison.look {
+                        Look::Split => Look::Difference,
+                        Look::Difference => Look::Split,
+                    };
+                }
+            }
+            Action::Split(split) => {
+                if let Some(comparison) = &mut self.comparison {
+                    comparison.split = split;
+                }
+            }
         }
         self.window.request_redraw();
     }
@@ -525,6 +656,34 @@ impl Open {
         });
     }
 
+    fn ask_for_folder(&self) {
+        let dialog = rfd::FileDialog::new().set_parent(&self.window);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = dialog.pick_folder() {
+                let _ = proxy.send_event(Message::Open(path));
+            }
+        });
+    }
+
+    fn ask_where_to_save(&self, text: String) {
+        let dialog = rfd::FileDialog::new()
+            .add_filter("Text", &["txt"])
+            .set_file_name("tracer-gaps.txt")
+            .set_parent(&self.window);
+        std::thread::spawn(move || {
+            if let Some(path) = dialog.save_file()
+                && let Err(error) = std::fs::write(path, text)
+            {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Tracer Media Player")
+                    .set_description(format!("The report cannot be saved: {error}"))
+                    .show();
+            }
+        });
+    }
+
     /// How visible the controls are, from 0 to 1.
     fn opacity(&self) -> f32 {
         let is_playing = self.player.as_ref().is_some_and(Player::is_playing);
@@ -537,6 +696,7 @@ impl Open {
 
     fn draw(&mut self, events: &ActiveEventLoop) {
         self.advance();
+        self.advance_comparison();
         let opacity = self.opacity();
         let input = self.egui.take_egui_input(&self.window);
         let view = View {
@@ -547,17 +707,20 @@ impl Open {
             is_panel_open: self.is_panel_open,
             opacity,
             error: self.error.as_deref(),
+            comparison: self.comparison.as_ref(),
+            has_folder: self.folder.is_some(),
         };
         let mut actions = Vec::new();
         let output = self.egui.egui_ctx().clone().run_ui(input, |ui| {
-            actions.extend(self.controls.show(ui, self.player.as_ref(), &view));
+            let folder = self.folder.as_mut().filter(|_| self.is_folder_shown);
+            actions.extend(self.controls.show(ui, self.player.as_ref(), folder, &view));
         });
         self.egui.handle_platform_output_with_event_loop(
             &self.window,
             events,
             output.platform_output,
         );
-        let shows_cursor = opacity > 0.0 || self.is_panel_open;
+        let shows_cursor = opacity > 0.0 || self.is_panel_open || self.is_folder_shown;
         if shows_cursor != self.is_cursor_shown {
             self.window.set_cursor_visible(shows_cursor);
             self.is_cursor_shown = shows_cursor;
@@ -667,8 +830,18 @@ impl Open {
                 .as_ref()
                 .map_or(&[][..], |player| player.streams());
             let format = streams.iter().find_map(|stream| stream.video.as_ref());
-            self.video
-                .draw(device, &mut pass, (config.width, config.height), format);
+            let size = (config.width, config.height);
+            let comparison = self
+                .comparison
+                .as_ref()
+                .filter(|_| self.other.has_picture());
+            let border = comparison.map_or(size.0, |comparison| match comparison.look {
+                Look::Split => (comparison.split * size.0 as f32).round() as u32,
+                Look::Difference => 0,
+            });
+            self.video.draw(device, &mut pass, size, format, 0..border);
+            self.other
+                .draw(device, &mut pass, size, format, border..size.0);
             self.renderer.render(&mut pass, jobs, &screen);
             drop(pass);
             buffers.push(encoder.finish());

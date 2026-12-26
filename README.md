@@ -20,12 +20,28 @@ video are on the list of gaps. Subtitles are not shown yet.
 ```
 TracerPlayer Moonforge.mkv --at 1:23 --paused
 TracerPlayer --check Moonforge.mkv Calypso.mp4
+TracerPlayer --check --until 0:20 --report gaps.txt Videos
+TracerPlayer --compare Moonforge.mkv
 ```
 
 `--check` decodes files without a window and prints what each tracer did, how
 fast, and all gaps. With `--until 0:30` it stops after 30 seconds of the file.
-The exit code is 1 if there are gaps. PowerShell does not wait for programs with
+It also takes folders, and adds all gaps sorted by how many files have them.
+`--report` writes that list to a file, with the codec profiles and the commits of
+the tracers but without any file names. The exit code is 1 if there are gaps. PowerShell does not wait for programs with
 a window, so add `| Out-Host` there to see the result.
+
+`--compare` decodes each picture with FFmpeg as well and lists those that differ.
+`--at` and `--until` choose a part, and `--tolerance 2` allows samples to be off
+by 2.
+
+In the window, drop a folder or choose "Check a folder" for the same list. Ctrl+D
+compares the open file with FFmpeg: the marks above the seek bar are the pictures
+that differ, and while paused both versions are shown, with a border to drag.
+
+FFmpeg is not part of the player. It runs as a program of its own, and only when
+a comparison is asked for. The player takes `ffmpeg.exe` from its own folder, or
+else from `PATH`. The variable `TRACER_FFMPEG` can name another one.
 
 | Key | |
 | --- | --- |
@@ -35,7 +51,10 @@ a window, so add `| Out-Host` there to see the result.
 | 0 to 9 | Go to 0 to 90 % |
 | ↑, ↓, M | Louder, quieter, mute |
 | F, double click | Full screen |
-| Ctrl+I | Which tracer does what, and the gaps |
+| Ctrl+I | Which tracer does what, how long pictures take, and the gaps |
+| Ctrl+D | Compare with FFmpeg |
+| N, P | Next or previous difference, while comparing |
+| D | Show where the pictures differ, or both of them |
 | Ctrl+O | Open a file, or drop one on the window |
 
 ## Build
@@ -59,5 +78,6 @@ r264-tracer = { path = "../r264-tracer" }
 
 `src/media` opens files and has one thin adapter for each tracer, `src/player`
 plays in time with one thread each for reading, pictures and sound, and `src/ui`
-draws with `wgpu` and `egui`. The sound card sets the clock. Pictures go to the
+draws with `wgpu` and `egui`. `src/check.rs`, `src/folder.rs` and
+`src/compare.rs` look for gaps, without needing the window. The sound card sets the clock. Pictures go to the
 graphics card with all their bits, and a shader turns them into RGB.

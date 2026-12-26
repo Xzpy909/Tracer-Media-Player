@@ -28,6 +28,8 @@ const PACKETS_AHEAD: usize = 60;
 /// How far to read ahead if one stream has nothing for a long time.
 const MOST_AHEAD: usize = 1200;
 const MOST_BYTES: usize = 192 << 20;
+/// Of how many pictures to remember the time that they took.
+const TIMES_KEPT: usize = 240;
 /// How much sound there must be to start.
 const SOUND_TO_START: i64 = SECOND / 10;
 
@@ -59,6 +61,8 @@ struct State {
     is_video_hopeless: bool,
     is_audio_done: bool,
     gaps: GapLog,
+    /// What the last pictures took to decode, in milliseconds.
+    decode_times: VecDeque<f32>,
     /// The end of the last picture or sound so far.
     last: i64,
 }
@@ -138,7 +142,7 @@ impl Player {
         let mut gaps = GapLog::default();
         for stream in &streams {
             if let Some(trouble) = obstacle(stream) {
-                gaps.add_trouble(stream, trouble, None);
+                gaps.add_trouble(stream, trouble, None, None);
             }
         }
         // The default one if it can be decoded, or else any that can.
@@ -177,6 +181,7 @@ impl Player {
                 pictures: VecDeque::new(),
                 is_video_hopeless: false,
                 gaps,
+                decode_times: VecDeque::new(),
                 last: 0,
             }),
             changed: Condvar::new(),
@@ -380,6 +385,16 @@ impl Player {
             let time = shown.time;
             self.seek(time - 1);
         }
+    }
+
+    /// The picture that is shown.
+    pub fn current(&self) -> Option<&Arc<Shown>> {
+        self.current.as_ref()
+    }
+
+    /// What the last pictures took to decode, in milliseconds.
+    pub fn decode_times(&self) -> Vec<f32> {
+        self.shared.lock().decode_times.iter().copied().collect()
     }
 
     pub fn gaps(&self) -> GapLog {

@@ -43,6 +43,15 @@ struct Lane {
 
 /// Decodes all streams of a file, or those packets that start before `limit`.
 pub fn check(path: &Path, limit: Option<i64>) -> Result<Report, SourceError> {
+    check_while(path, limit, || true)
+}
+
+/// Like `check`, but stops as soon as `goes_on` says no.
+pub fn check_while(
+    path: &Path,
+    limit: Option<i64>,
+    goes_on: impl Fn() -> bool,
+) -> Result<Report, SourceError> {
     let mut source = Source::open(path)?;
     let mut gaps = GapLog::default();
     let mut lanes: Vec<Lane> = Vec::new();
@@ -53,7 +62,7 @@ pub fn check(path: &Path, limit: Option<i64>) -> Result<Report, SourceError> {
             _ => obstacle(stream).map_or(Ok(Decoder::None), Err),
         };
         let decoder = decoder.unwrap_or_else(|trouble| {
-            gaps.add_trouble(stream, trouble, None);
+            gaps.add_trouble(stream, trouble, None, None);
             Decoder::None
         });
         let report = StreamReport {
@@ -77,7 +86,7 @@ pub fn check(path: &Path, limit: Option<i64>) -> Result<Report, SourceError> {
         .collect();
     source.select(&used);
     let mut errors = 0;
-    loop {
+    while goes_on() {
         let packet = match source.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
@@ -115,8 +124,10 @@ pub(crate) fn add_source_error(gaps: &mut GapLog, source: &Source, error: Source
         tracer: error.tracer.or(Some(source.tracer())),
         stream: None,
         codec: "container".into(),
+        variant: String::new(),
         what: error.what,
         first: None,
+        packet: None,
         count: 1,
     });
 }
@@ -139,7 +150,12 @@ impl Lane {
         self.drain(gaps);
         self.report.time += start.elapsed();
         if let Err(trouble) = result {
-            gaps.add_trouble(&self.report.stream, trouble, time);
+            gaps.add_trouble(
+                &self.report.stream,
+                trouble,
+                time,
+                Some(self.report.packets - 1),
+            );
         }
     }
 
@@ -153,12 +169,14 @@ impl Lane {
                     self.report.output += 1;
                     if picture.is_damaged {
                         let time = picture.tag.and_then(|tag| self.times[tag as usize]);
-                        gaps.add_trouble(&self.report.stream, Trouble::damaged_picture(), time);
+                        let packet = picture.tag.map(|tag| tag as u64);
+                        let trouble = Trouble::damaged_picture();
+                        gaps.add_trouble(&self.report.stream, trouble, time, packet);
                     }
                 }
                 Ok(None) => break,
                 Err(trouble) => {
-                    gaps.add_trouble(&self.report.stream, trouble, None);
+                    gaps.add_trouble(&self.report.stream, trouble, None, None);
                     break;
                 }
             }
