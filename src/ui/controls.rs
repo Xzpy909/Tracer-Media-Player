@@ -782,6 +782,7 @@ fn panel(ui: &mut Ui, window: Rect, top: f32, player: &Player, actions: &mut Vec
                 FAINT,
             );
             decode_graph(ui, player);
+            let playing = player.audio();
             for stream in player.streams() {
                 let color = match stream.kind {
                     StreamKind::Video => VIDEO,
@@ -793,7 +794,10 @@ fn panel(ui: &mut Ui, window: Rect, top: f32, player: &Player, actions: &mut Vec
                     None => stream.codec.tracer().unwrap_or("the player itself"),
                     Some(_) => "gap",
                 };
-                words(ui, format!("{}: {tracer}", describe(stream)), 13.0, color);
+                let is_heard = playing == Some(stream.index);
+                let end = if is_heard { ", playing" } else { "" };
+                let line = format!("{}: {tracer}{end}", describe(stream));
+                words(ui, line, 13.0, color);
             }
             let subtitles = player
                 .streams()

@@ -73,6 +73,24 @@ pub(super) fn decode(shared: &Shared) {
     }
 }
 
+/// How much of a packet is not to be heard at its start and its end.
+///
+/// This goes by the time and duration of the packet itself. Recorders often
+/// round them, or write down when a packet arrived, so that they do not fit to
+/// the sound in it. None of it may be cut for that.
+fn hidden(packet: &Packet) -> (i64, i64) {
+    if packet.shown.is_empty() {
+        return (i64::MAX, 0);
+    }
+    let Some(time) = packet.time else {
+        return (0, packet.trim_end);
+    };
+    let start = packet.shown.start.saturating_sub(time).max(0);
+    let end = time + packet.duration.unwrap_or(0);
+    let trim = end.saturating_sub(packet.shown.end).max(0);
+    (start, trim.max(packet.trim_end))
+}
+
 impl Work<'_> {
     fn prepare(&mut self, stream: Option<Stream>) {
         let index = stream.as_ref().map(|stream| stream.index);
@@ -136,15 +154,11 @@ impl Work<'_> {
         self.time = Some(end);
 
         // Cut off what is not to be heard.
-        let first = packet.shown.start.max(self.target).max(0);
-        let last = packet.shown.end.min(end - packet.trim_end);
+        let (hidden_start, hidden_end) = hidden(packet);
+        let late = self.target.max(0) - start;
         let samples = |nanos: i64| (nanos.max(0) as i128 * rate as i128 / SECOND as i128) as usize;
-        let cut_start = samples(first - start).min(sound.len());
-        let cut_end = if last < end {
-            samples(end - last).min(sound.len())
-        } else {
-            0
-        };
+        let cut_start = samples(hidden_start.max(late)).min(sound.len());
+        let cut_end = samples(hidden_end).min(sound.len());
         if cut_start + cut_end >= sound.len() {
             self.resampler = None;
             return;
@@ -207,5 +221,39 @@ impl Work<'_> {
         let mut state = self.shared.lock();
         state.last = state.last.max(self.output_time);
         self.shared.start_if_ready(&state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::ALWAYS;
+
+    fn packet(time: i64, duration: i64, shown: std::ops::Range<i64>) -> Packet {
+        Packet {
+            stream: 0,
+            time: Some(time),
+            duration: Some(duration),
+            is_key: true,
+            shown,
+            trim_end: 0,
+            data: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cuts_only_what_is_hidden() {
+        // The duration does not matter, as long as all of the packet is shown.
+        for duration in [1, 21, 40] {
+            assert_eq!(hidden(&packet(500, duration, 500..500 + duration)), (0, 0));
+        }
+        assert_eq!(hidden(&packet(-10, 20, 0..100)), (10, 0));
+        assert_eq!(hidden(&packet(90, 20, 0..100)), (0, 10));
+        assert_eq!(hidden(&packet(0, 20, 0..0)), (i64::MAX, 0));
+        let trimmed = Packet {
+            trim_end: 5,
+            ..packet(0, 20, ALWAYS)
+        };
+        assert_eq!(hidden(&trimmed), (0, 5));
     }
 }
