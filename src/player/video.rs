@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{Lane, SECOND, Shared, Shown, State};
+use super::{Lane, SECOND, Shared, Shown, State, TIMES_KEPT};
 use crate::gaps::{Gap, GapKind};
 use crate::media::{Packet, Picture, Trouble, TroubleKind, VideoDecoder};
 
@@ -43,6 +43,8 @@ struct Work<'a> {
     /// Time that decoding took lately, and how many pictures that gave.
     busy: Duration,
     decoded: u32,
+    /// Time that decoding took since the last picture.
+    spent: Duration,
 }
 
 /// Decodes until the player closes.
@@ -53,7 +55,7 @@ pub(super) fn decode(shared: &Shared) {
         Ok(decoder) => Some(decoder),
         Err(trouble) => {
             let mut state = shared.lock();
-            state.gaps.add_trouble(&stream, trouble, None);
+            state.gaps.add_trouble(&stream, trouble, None, None);
             state.is_video_hopeless = true;
             None
         }
@@ -74,6 +76,7 @@ pub(super) fn decode(shared: &Shared) {
         late: 0,
         busy: Duration::ZERO,
         decoded: 0,
+        spent: Duration::ZERO,
     };
     work.run();
 }
@@ -134,7 +137,7 @@ impl Work<'_> {
         self.times.retain(|&known, _| known + 256 > tag);
         let start = Instant::now();
         let result = decoder.decode(&packet.data, tag);
-        self.busy += start.elapsed();
+        self.spend(start.elapsed());
         if let Err(trouble) = result {
             self.report(trouble, Some(time));
         }
@@ -149,7 +152,7 @@ impl Work<'_> {
             };
             let start = Instant::now();
             let next = decoder.next_picture();
-            self.busy += start.elapsed();
+            self.spend(start.elapsed());
             match next {
                 Ok(Some(picture)) => {
                     if !self.pass_on(picture) {
@@ -167,6 +170,7 @@ impl Work<'_> {
         self.has_picture = true;
         self.has_ever_worked = true;
         self.decoded += 1;
+        self.keep_time();
         let times = picture.tag.and_then(|tag| self.times.remove(&tag));
         let Some((time, end)) = times.and_then(|times| times.shown) else {
             return true;
@@ -181,6 +185,20 @@ impl Work<'_> {
         }
         self.skipped = None;
         self.push(shown)
+    }
+
+    fn spend(&mut self, time: Duration) {
+        self.busy += time;
+        self.spent += time;
+    }
+
+    fn keep_time(&mut self) {
+        let mut state = self.shared.lock();
+        if state.decode_times.len() >= TIMES_KEPT {
+            state.decode_times.pop_front();
+        }
+        let time = std::mem::take(&mut self.spent);
+        state.decode_times.push_back(time.as_secs_f32() * 1000.0);
     }
 
     fn push(&mut self, shown: Arc<Shown>) -> bool {
@@ -222,8 +240,10 @@ impl Work<'_> {
                 tracer: stream.codec.tracer(),
                 stream: Some(stream.index),
                 codec: stream.codec_name.clone(),
+                variant: String::new(),
                 what: format!("{speed:.0} pictures per second, but it needs {needed:.0}"),
                 first: Some(shown.time),
+                packet: None,
                 count: 1,
             };
             state.gaps.add(gap);
@@ -251,7 +271,7 @@ impl Work<'_> {
         else {
             return;
         };
-        gaps.add_trouble(stream, trouble, time);
+        gaps.add_trouble(stream, trouble, time, None);
         self.failed += u32::from(!self.has_ever_worked);
         let becomes_hopeless =
             !self.has_ever_worked && self.failed >= HOPELESS && !state.is_video_hopeless;

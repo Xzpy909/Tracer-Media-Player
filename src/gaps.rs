@@ -1,8 +1,8 @@
 //! What the tracers cannot do yet.
 
-use std::fmt::Write;
+use std::fmt;
 
-use crate::media::{Stream, Trouble, TroubleKind};
+use crate::media::{Stream, Trouble, TroubleKind, profile};
 
 /// Why something could not be played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,10 +43,14 @@ pub struct Gap {
     pub stream: Option<usize>,
     /// What the stream holds, such as `H.264`.
     pub codec: String,
+    /// More about that, such as `High, level 4.1, 1920x1080`.
+    pub variant: String,
     /// The words of the tracer, or an explanation.
     pub what: String,
     /// Time in the file where it happened first, in nanoseconds.
     pub first: Option<i64>,
+    /// Number of the packet in the stream where that was, if it is known.
+    pub packet: Option<u64>,
     /// How often it happened.
     pub count: u64,
 }
@@ -83,7 +87,13 @@ impl GapLog {
     }
 
     /// Adds what a decoder reported.
-    pub fn add_trouble(&mut self, stream: &Stream, trouble: Trouble, time: Option<i64>) {
+    pub fn add_trouble(
+        &mut self,
+        stream: &Stream,
+        trouble: Trouble,
+        time: Option<i64>,
+        packet: Option<u64>,
+    ) {
         // The kind says that already.
         let what = trouble
             .what
@@ -99,30 +109,73 @@ impl GapLog {
             tracer: stream.codec.tracer(),
             stream: Some(stream.index),
             codec: stream.codec_name.clone(),
+            variant: variant(stream),
             what,
             first: time,
+            packet,
             count: 1,
         });
     }
 
     /// A list to paste somewhere. It names neither the file nor its title.
     pub fn report(&self) -> String {
-        let mut text = String::new();
-        for gap in &self.gaps {
-            if let Some(tracer) = gap.tracer {
-                let _ = write!(text, "{tracer} | ");
-            }
-            let _ = write!(text, "{} | {}: {}", gap.codec, gap.kind.label(), gap.what);
-            if let Some(time) = gap.first {
-                let _ = write!(text, " | first at {:.3} s", time as f64 / 1e9);
-            }
-            if gap.count > 1 {
-                let _ = write!(text, " | {} times", gap.count);
-            }
-            text.push('\n');
-        }
-        text
+        self.gaps.iter().map(|gap| format!("{gap}\n")).collect()
     }
+}
+
+impl fmt::Display for Gap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(tracer) = self.tracer {
+            write!(f, "{tracer} {} | ", commit(tracer))?;
+        }
+        write!(f, "{}", self.codec)?;
+        if !self.variant.is_empty() {
+            write!(f, " ({})", self.variant)?;
+        }
+        write!(f, " | {}: {}", self.kind.label(), self.what)?;
+        if let Some(time) = self.first {
+            write!(f, " | first at {:.3} s", time as f64 / 1e9)?;
+        }
+        if let Some(packet) = self.packet {
+            write!(f, ", packet {packet}")?;
+        }
+        if self.count > 1 {
+            write!(f, " | {} times", self.count)?;
+        }
+        Ok(())
+    }
+}
+
+/// Profile and size of a stream, without its name or language.
+fn variant(stream: &Stream) -> String {
+    let mut parts: Vec<String> = profile(stream).into_iter().collect();
+    if let Some(video) = &stream.video {
+        parts.push(format!("{}x{}", video.width, video.height));
+    }
+    if let Some(audio) = &stream.audio {
+        parts.push(format!("{} Hz", audio.sample_rate));
+        let end = if audio.channels == 1 { "" } else { "s" };
+        parts.push(format!("{} channel{end}", audio.channels));
+    }
+    parts.join(", ")
+}
+
+/// The start of the commit that a tracer is pinned to.
+pub fn commit(tracer: &str) -> &'static str {
+    const MANIFEST: &str = include_str!("../Cargo.toml");
+    let is_patched =
+        |line: &str| line.starts_with("[patch.") && line.contains(&format!("/{tracer}\""));
+    if MANIFEST.lines().any(is_patched) {
+        return "(local version)";
+    }
+    let line = MANIFEST.lines().find(|line| {
+        line.strip_prefix(tracer)
+            .is_some_and(|rest| rest.starts_with(" = "))
+    });
+    let revision = line.and_then(|line| line.split("rev = \"").nth(1));
+    revision
+        .and_then(|revision| revision.get(..8))
+        .unwrap_or("(not used)")
 }
 
 #[cfg(test)]
@@ -135,8 +188,10 @@ mod tests {
             tracer: Some("r264-tracer"),
             stream: Some(0),
             codec: "H.264".into(),
+            variant: "High, level 4.1".into(),
             what: what.into(),
             first: Some(first),
+            packet: None,
             count: 1,
         }
     }
@@ -150,8 +205,14 @@ mod tests {
         assert_eq!(log.list().len(), 2);
         assert_eq!(log.list()[0].count, 2);
         let report = log.report();
-        assert!(report.starts_with(
-            "r264-tracer | H.264 | not supported: moonlight | first at 1.000 s | 2 times\n"
-        ));
+        let line = format!(
+            "r264-tracer {} | H.264 (High, level 4.1) | not supported: moonlight \
+             | first at 1.000 s | 2 times
+",
+            commit("r264-tracer")
+        );
+        assert!(report.starts_with(&line), "{report}");
+        assert_eq!(commit("r264-tracer").len(), 8);
+        assert_eq!(commit("flac-tracer"), "(not used)");
     }
 }

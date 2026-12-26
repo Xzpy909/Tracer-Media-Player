@@ -2,11 +2,13 @@
 
 mod audio;
 mod mix;
+mod profile;
 mod source;
 mod video;
 
 pub use audio::{AudioDecoder, Sound};
 pub use mix::{Mixer, Resampler, Speaker};
+pub use profile::profile;
 pub use source::{Source, SourceError};
 pub use video::{Picture, Plane, Samples, VideoDecoder};
 

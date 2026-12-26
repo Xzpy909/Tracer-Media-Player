@@ -1,0 +1,843 @@
+//! Compares what a tracer decodes with what FFmpeg makes of the same video.
+//!
+//! FFmpeg is a program of its own, which the user has to have. It sends its
+//! pictures through a pipe, in the simple YUV4MPEG2 format. Their times come
+//! from the log of its `showinfo` filter.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fmt;
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel, sync_channel};
+use std::thread;
+use std::time::Duration;
+
+use crate::check::add_source_error;
+use crate::gaps::GapLog;
+use crate::media::{
+    Color, Picture, Plane, Samples, Source, Stream, StreamKind, Trouble, VideoDecoder,
+};
+
+const SECOND: i64 = 1_000_000_000;
+
+/// What to compare, and how strictly.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub ffmpeg: PathBuf,
+    /// Times in nanoseconds.
+    pub start: i64,
+    pub until: Option<i64>,
+    /// Samples may differ by this much.
+    pub tolerance: u32,
+}
+
+/// The outcome for one picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Verdict {
+    pub time: i64,
+    pub result: Outcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outcome {
+    Same,
+    Different(Difference),
+    /// Only FFmpeg has a picture for this time.
+    Missing,
+    /// Only the tracer has a picture for this time.
+    Extra,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Difference {
+    /// The largest one between two samples.
+    pub largest: u32,
+    /// How many of the samples differ by more than the tolerance, from 0 to 1.
+    pub share: f32,
+    /// How close the pictures are over all, in dB.
+    pub psnr: f32,
+}
+
+/// All outcomes of a video, in the order of time.
+#[derive(Debug, Clone, Default)]
+pub struct Summary {
+    pub same: u64,
+    /// Those that are not the same.
+    pub others: Vec<Verdict>,
+    /// What the tracer reported on the way.
+    pub gaps: GapLog,
+}
+
+impl Summary {
+    pub fn add(&mut self, verdict: Verdict) {
+        match verdict.result {
+            Outcome::Same => self.same += 1,
+            _ => self.others.push(verdict),
+        }
+    }
+
+    /// How many pictures there were.
+    pub fn count(&self) -> u64 {
+        self.same + self.others.len() as u64
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.others.is_empty() {
+            return write!(f, "all {} pictures are the same", self.same);
+        }
+        let count = |test: fn(&Outcome) -> bool| {
+            self.others
+                .iter()
+                .filter(|verdict| test(&verdict.result))
+                .count()
+        };
+        let different = count(|result| matches!(result, Outcome::Different(_)));
+        let missing = count(|result| *result == Outcome::Missing);
+        let extra = count(|result| *result == Outcome::Extra);
+        write!(f, "{} the same, {different} different", self.same)?;
+        if missing > 0 {
+            write!(f, ", {missing} only from FFmpeg")?;
+        }
+        if extra > 0 {
+            write!(f, ", {extra} only from the tracer")?;
+        }
+        Ok(())
+    }
+}
+
+/// Finds FFmpeg next to the player, or where the system looks for programs.
+/// The environment variable `TRACER_FFMPEG` overrides that.
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TRACER_FFMPEG") {
+        return Some(path.into());
+    }
+    let name = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
+    let own = std::env::current_exe().ok();
+    let own = own.as_deref().and_then(Path::parent).map(Path::to_owned);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders = own.into_iter().chain(std::env::split_paths(&path));
+    folders
+        .map(|folder| folder.join(&name))
+        .find(|file| file.is_file())
+}
+
+/// Decodes the pictures of the first video in a file, with their times.
+struct Pictures {
+    source: Source,
+    stream: Stream,
+    decoder: VideoDecoder,
+    times: HashMap<i64, (i64, i64)>,
+    next_tag: i64,
+    next_time: i64,
+    start: i64,
+    is_flushed: bool,
+    errors: u32,
+    gaps: GapLog,
+}
+
+/// The video that the player shows: the default one, or else the first.
+fn choose_video(streams: &[Stream]) -> Option<&Stream> {
+    let videos = streams
+        .iter()
+        .filter(|stream| stream.kind == StreamKind::Video);
+    videos.min_by_key(|stream| (crate::media::obstacle(stream).is_some(), !stream.is_default))
+}
+
+impl Pictures {
+    fn open(path: &Path, start: i64) -> Result<Pictures, String> {
+        let mut source = Source::open(path).map_err(|error| error.to_string())?;
+        let stream = choose_video(source.streams())
+            .ok_or("the file has no video")?
+            .clone();
+        let failed = |trouble: Trouble| match stream.codec.tracer() {
+            Some(tracer) => format!("{tracer} cannot decode it: {}", trouble.what),
+            None => format!("there is no tracer for {}", stream.codec_name),
+        };
+        let decoder = VideoDecoder::new(&stream).map_err(failed)?;
+        source.select(&[stream.index]);
+        source.seek(start).map_err(|error| error.to_string())?;
+        Ok(Pictures {
+            source,
+            stream,
+            decoder,
+            times: HashMap::new(),
+            next_tag: 0,
+            next_time: start,
+            start,
+            is_flushed: false,
+            errors: 0,
+            gaps: GapLog::default(),
+        })
+    }
+
+    /// Start, end and picture. At the end there is nothing more.
+    fn next(&mut self) -> Option<(i64, i64, Picture)> {
+        loop {
+            match self.decoder.next_picture() {
+                Ok(Some(picture)) => {
+                    let times = picture.tag.and_then(|tag| self.times.remove(&tag));
+                    let Some((start, end)) = times else { continue };
+                    if picture.is_damaged {
+                        self.report(Trouble::damaged_picture(), start);
+                    }
+                    if start >= self.start - SECOND / 2000 && start < end {
+                        return Some((start, end, picture));
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(trouble) => {
+                    self.report(trouble, self.next_time);
+                    continue;
+                }
+            }
+            if self.is_flushed {
+                return None;
+            }
+            match self.source.next_packet() {
+                Ok(Some(packet)) => {
+                    let time = packet.time.unwrap_or(self.next_time);
+                    let usual = self
+                        .stream
+                        .video
+                        .as_ref()
+                        .and_then(|video| video.frame_duration);
+                    let duration = packet.duration.or(usual).filter(|&length| length > 0);
+                    self.next_time = time + duration.unwrap_or(SECOND / 24);
+                    let shown = time.max(packet.shown.start)..self.next_time.min(packet.shown.end);
+                    let tag = self.next_tag;
+                    self.next_tag += 1;
+                    self.times.insert(tag, (shown.start, shown.end));
+                    self.times.retain(|&known, _| known + 256 > tag);
+                    if let Err(trouble) = self.decoder.decode(&packet.data, tag) {
+                        self.report(trouble, time);
+                    }
+                }
+                Ok(None) => self.flush(),
+                Err(error) => {
+                    self.errors += 1;
+                    let is_final = error.is_final || self.errors > 1000;
+                    add_source_error(&mut self.gaps, &self.source, error);
+                    if is_final {
+                        self.flush();
+                    }
+                }
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        self.decoder.flush();
+        self.is_flushed = true;
+    }
+
+    fn report(&mut self, trouble: Trouble, time: i64) {
+        let packet = (self.start == 0).then(|| self.next_tag.max(1) as u64 - 1);
+        self.gaps
+            .add_trouble(&self.stream, trouble, Some(time), packet);
+    }
+}
+
+/// Pictures from a running FFmpeg.
+struct Ffmpeg {
+    child: Child,
+    pictures: BufReader<ChildStdout>,
+    /// The number of each picture, and its time.
+    times: Receiver<(u64, i64)>,
+    /// How many pictures came so far.
+    count: u64,
+    /// The last lines that are not about pictures.
+    messages: Receiver<String>,
+    format: Option<Format>,
+}
+
+/// What the header of YUV4MPEG2 says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Format {
+    width: usize,
+    height: usize,
+    chroma_shift: Option<(u8, u8)>,
+    depth: u8,
+}
+
+impl Ffmpeg {
+    /// `video` counts the videos in the file. With `is_single`, it stops after
+    /// the first picture that is not over at `start`.
+    fn start(
+        program: &Path,
+        path: &Path,
+        video: usize,
+        start: i64,
+        is_single: bool,
+    ) -> Result<Ffmpeg, String> {
+        let mut command = Command::new(program);
+        command.args([
+            "-hide_banner",
+            "-nostdin",
+            "-nostats",
+            "-noautorotate",
+            "-copyts",
+        ]);
+        if start > 0 {
+            let seconds = format!("{}.{:09}", start / SECOND, start % SECOND);
+            command.args(["-seek_timestamp", "1", "-ss", &seconds]);
+        }
+        command.arg("-i").arg(path);
+        command.args([
+            "-map",
+            &format!("0:v:{video}"),
+            "-vf",
+            "showinfo=checksum=0",
+        ]);
+        command.args(["-fps_mode", "passthrough"]);
+        if is_single {
+            command.args(["-frames:v", "1"]);
+        }
+        command.args(["-strict", "-1", "-f", "yuv4mpegpipe", "-"]);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            // The player goes first.
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+            command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("FFmpeg does not start: {error}"))?;
+        let (output, log) = (child.stdout.take(), child.stderr.take());
+        let (Some(output), Some(log)) = (output, log) else {
+            return Err("FFmpeg has no output".into());
+        };
+        let (time_sender, times) = channel();
+        let (message_sender, messages) = channel();
+        thread::spawn(move || {
+            let mut time_base = None;
+            for line in BufReader::new(log).split(b'\n').map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&line);
+                if let Some(base) = value_after(&line, "config in time_base:") {
+                    time_base = parse_time_base(base);
+                } else if !line.contains("showinfo") {
+                    let _ = message_sender.send(line.trim().to_owned());
+                }
+                let Some((part, whole)) = time_base else {
+                    continue;
+                };
+                for (number, time) in parse_times(&line) {
+                    let time = i128::from(time) * i128::from(part) * i128::from(SECOND);
+                    let time = (time / i128::from(whole)) as i64;
+                    let _ = time_sender.send((number, time));
+                }
+            }
+        });
+        let pictures = BufReader::with_capacity(1 << 20, output);
+        Ok(Ffmpeg {
+            child,
+            pictures,
+            times,
+            count: 0,
+            messages,
+            format: None,
+        })
+    }
+
+    /// The next picture and its time.
+    fn next(&mut self) -> Result<Option<(i64, Picture)>, String> {
+        let broken = |error: io::Error| format!("the output of FFmpeg cannot be read: {error}");
+        let mut line = Vec::new();
+        self.pictures.read_until(b'\n', &mut line).map_err(broken)?;
+        if self.format.is_none() {
+            if line.is_empty() {
+                return Err(self.last_words());
+            }
+            let header = String::from_utf8_lossy(&line);
+            let format = parse_header(header.trim_end());
+            self.format =
+                Some(format.ok_or_else(|| format!("unknown pictures from FFmpeg: {header}"))?);
+            return self.next();
+        }
+        let Some(format) = self.format.filter(|_| line.starts_with(b"FRAME")) else {
+            return Ok(None);
+        };
+        let mut planes = Vec::new();
+        for index in 0..if format.chroma_shift.is_some() { 3 } else { 1 } {
+            let (x, y) = if index == 0 {
+                (0, 0)
+            } else {
+                format.chroma_shift.unwrap_or_default()
+            };
+            let width = format.width.div_ceil(1 << x);
+            let height = format.height.div_ceil(1 << y);
+            let size = width * height * if format.depth > 8 { 2 } else { 1 };
+            let mut bytes = vec![0; size];
+            self.pictures.read_exact(&mut bytes).map_err(broken)?;
+            let samples = if format.depth > 8 {
+                let (pairs, _) = bytes.as_chunks::<2>();
+                let words = pairs.iter().map(|&pair| u16::from_le_bytes(pair));
+                Samples::Words(words.collect())
+            } else {
+                Samples::Bytes(bytes)
+            };
+            planes.push(Plane {
+                width,
+                height,
+                samples,
+            });
+        }
+        let time = self.next_time()?;
+        let picture = Picture {
+            tag: None,
+            width: format.width,
+            height: format.height,
+            chroma_shift: format.chroma_shift.unwrap_or_default(),
+            depth: (format.depth, format.depth),
+            planes,
+            // The tracer knows this.
+            color: Color::UNKNOWN,
+            is_chroma_at_edge: (true, false),
+            is_damaged: false,
+        };
+        Ok(Some((time, picture)))
+    }
+
+    /// The time of the picture that was just read.
+    fn next_time(&mut self) -> Result<i64, String> {
+        // It is in the log before the picture is written.
+        const PATIENCE: Duration = Duration::from_secs(10);
+        while let Ok((number, time)) = self.times.recv_timeout(PATIENCE) {
+            if number == self.count {
+                self.count += 1;
+                return Ok(time);
+            }
+        }
+        Err("FFmpeg gave no time for a picture".into())
+    }
+
+    /// Why nothing came.
+    fn last_words(&mut self) -> String {
+        let _ = self.child.wait();
+        let is_error = |line: &String| {
+            let line = line.to_lowercase();
+            [
+                "error",
+                "invalid",
+                "unable",
+                "no such",
+                "matches no",
+                "not ",
+            ]
+            .iter()
+            .any(|word| line.contains(word))
+        };
+        let last = self.messages.iter().filter(is_error).last();
+        format!(
+            "FFmpeg gave no pictures: {}",
+            last.unwrap_or_else(|| "it does not say why".into())
+        )
+    }
+}
+
+impl Drop for Ffmpeg {
+    fn drop(&mut self) {
+        // It may be done already.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Numbers and times of pictures in a line of the log, such as
+/// `n:   7 pts:    512 pts_time:0.04`. FFmpeg may write several messages into
+/// one line, or leave out the name of the filter at its start.
+fn parse_times(line: &str) -> Vec<(u64, i64)> {
+    let pieces: Vec<&str> = line.split(" pts:").collect();
+    let times = pieces.windows(2).filter_map(|pair| {
+        let number = pair[0].rsplit([' ', ':']).next()?;
+        let time = pair[1].split_whitespace().next()?;
+        Some((number.parse().ok()?, time.parse().ok()?))
+    });
+    times.collect()
+}
+
+fn value_after<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = line.split_once(name)?;
+    rest.split_whitespace()
+        .next()
+        .map(|value| value.trim_end_matches(','))
+}
+
+fn parse_time_base(text: &str) -> Option<(i64, i64)> {
+    let (part, whole) = text.split_once('/')?;
+    Some((part.parse().ok()?, whole.parse().ok()?)).filter(|&(_, whole)| whole > 0)
+}
+
+fn parse_header(line: &str) -> Option<Format> {
+    let mut words = line.split(' ');
+    if words.next() != Some("YUV4MPEG2") {
+        return None;
+    }
+    let (mut width, mut height, mut colors) = (0, 0, "420jpeg");
+    for word in words {
+        match word.split_at_checked(1)? {
+            ("W", value) => width = value.parse().ok()?,
+            ("H", value) => height = value.parse().ok()?,
+            ("C", value) => colors = value,
+            _ => {}
+        }
+    }
+    let (chroma_shift, rest) = if let Some(rest) = colors.strip_prefix("mono") {
+        (None, rest)
+    } else {
+        let (name, rest) = colors.split_at_checked(3)?;
+        let shift = match name {
+            "420" => (1, 1),
+            "422" => (1, 0),
+            "444" => (0, 0),
+            _ => return None,
+        };
+        (Some(shift), rest)
+    };
+    let depth = match rest.trim_start_matches('p') {
+        "" | "jpeg" | "mpeg2" | "aldv" => 8,
+        depth => depth.parse().ok()?,
+    };
+    let is_valid = width > 0 && height > 0 && (8..=16).contains(&depth);
+    is_valid.then_some(Format {
+        width,
+        height,
+        chroma_shift,
+        depth,
+    })
+}
+
+/// Compares all pictures. `report` gets each verdict, and returns whether to go
+/// on. An error means that nothing can be compared.
+pub fn compare(
+    path: &Path,
+    settings: &Settings,
+    mut report: impl FnMut(Verdict) -> bool,
+) -> Result<GapLog, String> {
+    let mut pictures = Pictures::open(path, settings.start)?;
+    let video = video_number(pictures.source.streams(), pictures.stream.index);
+    let mut ffmpeg = Ffmpeg::start(&settings.ffmpeg, path, video, settings.start, false)?;
+    let is_over = |time: i64| settings.until.is_some_and(|until| time >= until);
+    thread::scope(|scope| {
+        // Both sides work at the same time, a few pictures ahead.
+        let (own_sender, own) = sync_channel(4);
+        let (other_sender, other) = sync_channel(4);
+        let reader = scope.spawn(move || {
+            while let Some(picture) = pictures.next() {
+                if is_over(picture.0) || own_sender.send(picture).is_err() {
+                    break;
+                }
+            }
+            pictures.gaps
+        });
+        let watcher = scope.spawn(move || {
+            while let Some(picture) = ffmpeg.next()? {
+                if is_over(picture.0) || other_sender.send(picture).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        });
+        let mut problem = None;
+        let mut has_own = false;
+        let (mut left, mut right) = (own.recv().ok(), other.recv().ok());
+        loop {
+            has_own |= left.is_some();
+            if !has_own {
+                // Everything would be missing, which the gaps tell already.
+                break;
+            }
+            let (time, result) = match (&left, &right) {
+                (None, None) => break,
+                (Some((start, ..)), None) => (*start, Outcome::Extra),
+                (None, Some((time, _))) => (*time, Outcome::Missing),
+                (Some((start, end, picture)), Some((time, reference))) => {
+                    // Times are rounded in different ways.
+                    let near = ((end - start) / 2).max(SECOND / 500);
+                    if *time < start - near {
+                        (*time, Outcome::Missing)
+                    } else if *time > start + near {
+                        (*start, Outcome::Extra)
+                    } else {
+                        match difference(picture, reference, settings.tolerance) {
+                            Ok(None) => (*start, Outcome::Same),
+                            Ok(Some(difference)) => (*start, Outcome::Different(difference)),
+                            Err(why) => {
+                                problem = Some(why);
+                                break;
+                            }
+                        }
+                    }
+                }
+            };
+            if !report(Verdict { time, result }) {
+                break;
+            }
+            if result != Outcome::Missing {
+                left = own.recv().ok();
+            }
+            if result != Outcome::Extra {
+                right = other.recv().ok();
+            }
+        }
+        // This also stops the threads.
+        drop((own, other));
+        let gaps = reader.join().map_err(|_| "the tracer crashed")?;
+        let watched: Result<(), String> = watcher.join().map_err(|_| "reading FFmpeg failed")?;
+        match problem {
+            Some(problem) => Err(problem),
+            None if has_own => watched.map(|()| gaps),
+            None => match gaps.list().first() {
+                Some(gap) => Err(format!("the tracer gives no picture: {}", gap.what)),
+                None => Err("the tracer gives no picture".into()),
+            },
+        }
+    })
+}
+
+/// How many videos come before a stream.
+fn video_number(streams: &[Stream], index: usize) -> usize {
+    streams[..index]
+        .iter()
+        .filter(|stream| stream.kind == StreamKind::Video)
+        .count()
+}
+
+/// FFmpeg's version of the picture that starts at a time. If there is none, it
+/// is the next one, with its own time.
+pub fn reference(ffmpeg: &Path, path: &Path, time: i64) -> Result<(i64, Picture), String> {
+    let source = Source::open(path).map_err(|error| error.to_string())?;
+    let stream = choose_video(source.streams()).ok_or("the file has no video")?;
+    let video = video_number(source.streams(), stream.index);
+    // A little earlier, because times are rounded in different ways.
+    let start = (time - SECOND / 500).max(0);
+    let next = Ffmpeg::start(ffmpeg, path, video, start, true)?.next()?;
+    next.ok_or_else(|| "FFmpeg has no picture here".into())
+}
+
+/// Compares the samples of two pictures.
+pub fn difference(
+    picture: &Picture,
+    reference: &Picture,
+    tolerance: u32,
+) -> Result<Option<Difference>, String> {
+    let shape = |picture: &Picture| {
+        let planes = picture
+            .planes
+            .iter()
+            .map(|plane| (plane.width, plane.height));
+        (picture.depth, planes.collect::<Vec<_>>())
+    };
+    // One of them may add empty color planes to a grey picture.
+    if shape(picture) != shape(reference)
+        && (picture.depth.0 != reference.depth.0
+            || (picture.width, picture.height) != (reference.width, reference.height)
+            || picture.planes.len() == reference.planes.len())
+    {
+        let name = |picture: &Picture| {
+            let (width, height) = (picture.width, picture.height);
+            format!("{width}x{height} with {} bits", picture.depth.0)
+        };
+        return Err(format!(
+            "the pictures have different formats: {} here, {} from FFmpeg",
+            name(picture),
+            name(reference)
+        ));
+    }
+    let mut total = Sums::default();
+    for (own, other) in picture.planes.iter().zip(&reference.planes) {
+        total.add(match (&own.samples, &other.samples) {
+            (Samples::Bytes(own), Samples::Bytes(other)) => sums(own, other, tolerance),
+            (Samples::Words(own), Samples::Bytes(other)) => sums(own, other, tolerance),
+            (Samples::Words(own), Samples::Words(other)) => sums(own, other, tolerance),
+            (Samples::Bytes(own), Samples::Words(other)) => sums(own, other, tolerance),
+        });
+    }
+    if total.different == 0 {
+        return Ok(None);
+    }
+    let most = f64::from((1u32 << picture.depth.0) - 1);
+    let mean = total.squares as f64 / total.count as f64;
+    Ok(Some(Difference {
+        largest: total.largest,
+        share: total.different as f32 / total.count as f32,
+        psnr: (10.0 * (most * most / mean).log10()) as f32,
+    }))
+}
+
+#[derive(Default)]
+struct Sums {
+    count: u64,
+    different: u64,
+    squares: u64,
+    largest: u32,
+}
+
+impl Sums {
+    fn add(&mut self, other: Sums) {
+        self.count += other.count;
+        self.different += other.different;
+        self.squares += other.squares;
+        self.largest = self.largest.max(other.largest);
+    }
+}
+
+fn sums<A, B>(own: &[A], other: &[B], tolerance: u32) -> Sums
+where
+    A: Copy + Into<u32>,
+    B: Copy + Into<u32>,
+{
+    let mut total = Sums {
+        count: own.len() as u64,
+        ..Sums::default()
+    };
+    // Pieces are small enough for sums in 32 bits, which are faster.
+    for (own, other) in own.chunks(4096).zip(other.chunks(4096)) {
+        let (mut different, mut largest) = (0u32, 0u32);
+        for (&a, &b) in own.iter().zip(other) {
+            let by = a.into().abs_diff(b.into());
+            different += u32::from(by > tolerance);
+            largest = largest.max(by);
+        }
+        if largest > 0 {
+            let square = |(&a, &b): (&A, &B)| u64::from(a.into().abs_diff(b.into())).pow(2);
+            total.squares += own.iter().zip(other).map(square).sum::<u64>();
+        }
+        total.different += u64::from(different);
+        total.largest = total.largest.max(largest);
+    }
+    total
+}
+
+/// A grey picture that is bright where two pictures differ.
+pub fn difference_picture(picture: &Picture, reference: &Picture) -> Option<Picture> {
+    let (own, other) = (picture.planes.first()?, reference.planes.first()?);
+    if (own.width, own.height) != (other.width, other.height) || picture.depth != reference.depth {
+        return None;
+    }
+    let sample = |plane: &Plane, index: usize| match &plane.samples {
+        Samples::Bytes(samples) => u32::from(samples[index]),
+        Samples::Words(samples) => u32::from(samples[index]),
+    };
+    let mut bright = vec![0u8; own.width * own.height];
+    let (x_shift, y_shift) = picture.chroma_shift;
+    for (index, (own, other)) in picture.planes.iter().zip(&reference.planes).enumerate() {
+        let (x_shift, y_shift) = if index == 0 {
+            (0, 0)
+        } else {
+            (x_shift, y_shift)
+        };
+        for (place, bright) in bright.iter_mut().enumerate() {
+            let (x, y) = (place % picture.width, place / picture.width);
+            let place = (y >> y_shift) * own.width + (x >> x_shift);
+            let by = sample(own, place).abs_diff(sample(other, place));
+            // Even a difference of 1 has to be seen.
+            let by = if by == 0 {
+                0
+            } else {
+                (40 + 16 * (by - 1)).min(255)
+            };
+            *bright = (*bright).max(by as u8);
+        }
+    }
+    Some(Picture {
+        tag: None,
+        width: own.width,
+        height: own.height,
+        chroma_shift: (0, 0),
+        depth: (8, 8),
+        planes: vec![Plane {
+            width: own.width,
+            height: own.height,
+            samples: Samples::Bytes(bright),
+        }],
+        color: Color {
+            primaries: 1,
+            transfer: 1,
+            matrix: 1,
+            full_range: Some(true),
+        },
+        is_chroma_at_edge: (true, false),
+        is_damaged: false,
+    })
+}
+
+/// Whether a file name is worth a try.
+pub(crate) fn is_video_name(path: &Path) -> bool {
+    let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+    let extension = extension.to_ascii_lowercase();
+    ["mkv", "webm", "mka", "mp4", "m4v", "mov", "m4a"].contains(&extension.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grey(samples: Vec<u8>) -> Picture {
+        Picture {
+            tag: None,
+            width: samples.len(),
+            height: 1,
+            chroma_shift: (0, 0),
+            depth: (8, 8),
+            planes: vec![Plane {
+                width: samples.len(),
+                height: 1,
+                samples: Samples::Bytes(samples),
+            }],
+            color: Color::UNKNOWN,
+            is_chroma_at_edge: (true, false),
+            is_damaged: false,
+        }
+    }
+
+    #[test]
+    fn reads_headers() {
+        let format = |line: &str| parse_header(line).unwrap();
+        let first = format("YUV4MPEG2 W193 H108 F25:1 Ip A1:1 C420mpeg2 XYSCSS=420MPEG2");
+        assert_eq!((first.width, first.height, first.depth), (193, 108, 8));
+        assert_eq!(first.chroma_shift, Some((1, 1)));
+        assert_eq!(format("YUV4MPEG2 W2 H2 C422p10 XYSCSS=422P10").depth, 10);
+        assert_eq!(format("YUV4MPEG2 W2 H2 Cmono12").chroma_shift, None);
+        assert_eq!(format("YUV4MPEG2 W2 H2 C420paldv").depth, 8);
+        assert_eq!(parse_header("Moonforge W2 H2"), None);
+    }
+
+    #[test]
+    fn measures_differences() {
+        let (a, b) = (grey(vec![10, 20, 30, 40]), grey(vec![10, 21, 30, 44]));
+        assert_eq!(difference(&a, &a, 0), Ok(None));
+        let found = difference(&a, &b, 0).unwrap().unwrap();
+        assert_eq!((found.largest, found.share), (4, 0.5));
+        assert!((found.psnr - 41.85).abs() < 0.01, "{}", found.psnr);
+        assert_eq!(difference(&a, &b, 1).unwrap().unwrap().share, 0.25);
+        assert_eq!(difference(&a, &b, 4), Ok(None));
+        assert!(difference(&a, &grey(vec![1]), 0).is_err());
+        let Samples::Bytes(bright) = &difference_picture(&a, &b).unwrap().planes[0].samples else {
+            panic!("it has 8 bits");
+        };
+        assert_eq!(bright[..], [0, 40, 0, 88]);
+    }
+
+    #[test]
+    fn reads_the_log() {
+        let line = "[Parsed_showinfo_0 @ 0x1] n:   7 pts:    512 pts_time:0.04 duration: 512";
+        assert_eq!(parse_times(line), [(7, 512)]);
+        let line = "n:1000 pts:-1 pts_time:-1 type:B n:1001 pts:   0 pts_time:0";
+        assert_eq!(parse_times(line), [(1000, -1), (1001, 0)]);
+        assert_eq!(parse_times("n:  12 pts:NOPTS pts_time:NOPTS"), []);
+        let line = "[Parsed_showinfo_0 @ 0x1] config in time_base: 1/12800, frame_rate: 25/1";
+        let base = value_after(line, "config in time_base:").and_then(parse_time_base);
+        assert_eq!(base, Some((1, 12800)));
+    }
+}
