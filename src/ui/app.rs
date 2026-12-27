@@ -236,6 +236,7 @@ impl Open {
             Some(graphics.config_limit()),
         );
         let format = graphics.config.format;
+        egui.egui_ctx().set_fonts(built_in_fonts());
         let renderer = egui_wgpu::Renderer::new(&graphics.device, format, Default::default());
         let video = VideoRenderer::new(&graphics.device, format);
         let other = VideoRenderer::new(&graphics.device, format);
@@ -368,7 +369,7 @@ impl Open {
         let folder = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .unwrap_or_default();
-        let mut fonts = egui::FontDefinitions::default();
+        let mut fonts = built_in_fonts();
         for name in [
             "segoeui.ttf",
             "YuGothM.ttc",
@@ -487,6 +488,7 @@ impl Open {
         let by = |open: &mut Open, seconds: i64| {
             if let Some(player) = &mut open.player {
                 player.seek(player.position() + seconds * SECOND);
+                open.controls.skip(seconds);
             }
         };
         let is_control = self.modifiers.control_key();
@@ -863,6 +865,19 @@ impl Open {
             self.renderer.free_texture(id);
         }
     }
+}
+
+/// Roboto, and the fonts of egui for what it lacks.
+fn built_in_fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let data = egui::FontData::from_static(include_bytes!("fonts/Roboto.ttf"));
+    fonts.font_data.insert("Roboto".into(), Arc::new(data));
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "Roboto".into());
+    fonts
 }
 
 impl Graphics {
