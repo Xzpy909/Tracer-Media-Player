@@ -81,3 +81,6 @@ plays in time with one thread each for reading, pictures and sound, and `src/ui`
 draws with `wgpu` and `egui`. `src/check.rs`, `src/folder.rs` and
 `src/compare.rs` look for gaps, without needing the window. The sound card sets the clock. Pictures go to the
 graphics card with all their bits, and a shader turns them into RGB.
+
+The font is [Roboto](https://github.com/googlefonts/roboto-classic), under the
+SIL Open Font License in `src/ui/fonts/OFL.txt`. It is built into the program.

@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use egui::emath::GuiRounding as _;
 use egui::{
     Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
@@ -19,6 +21,11 @@ pub(super) const CREAM: Color32 = Color32::from_rgb(0xff, 0xf1, 0xcf);
 pub(super) const FAINT: Color32 = Color32::from_rgb(0xb8, 0xae, 0xa4);
 pub(super) const DARK: Color32 = Color32::from_rgb(0x1f, 0x1a, 0x17);
 pub(super) const VIDEO: Color32 = Color32::from_rgb(0xf0, 0x44, 0x1c);
+/// The played part of the seek bar, and what it fades to at its end.
+const PLAYED: Color32 = Color32::from_rgb(0xff, 0x00, 0x33);
+const PLAYED_END: Color32 = Color32::from_rgb(0xff, 0x27, 0x91);
+/// Where that fade starts.
+const FADE_START: f32 = 0.8;
 const SOUND: Color32 = Color32::from_rgb(0xff, 0xcc, 0x12);
 const SUBTITLES: Color32 = Color32::from_rgb(0x12, 0xd6, 0xc8);
 pub(super) const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x2b);
@@ -27,6 +34,8 @@ pub(super) const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x2b);
 const HEIGHT: f32 = 48.0;
 /// How much wider the volume button gets for its slider.
 const VOLUME_SLIDER: f32 = 72.0;
+/// How long the playhead tells how far the keyboard has jumped.
+const SKIP_SHOWN: Duration = Duration::from_millis(900);
 /// Distance from the edge of the window.
 pub(super) const EDGE: f32 = 12.0;
 
@@ -77,6 +86,18 @@ pub struct View<'a> {
     pub has_folder: bool,
 }
 
+/// A jump with the keyboard, or a few in a row.
+struct Skip {
+    seconds: i64,
+    last: Instant,
+}
+
+impl Skip {
+    fn is_shown(&self) -> bool {
+        self.last.elapsed() < SKIP_SHOWN
+    }
+}
+
 /// What stays the same between two frames.
 #[derive(Default)]
 pub struct Controls {
@@ -84,6 +105,7 @@ pub struct Controls {
     drag: Option<i64>,
     /// The last time that dragging has jumped to.
     reached: Option<i64>,
+    skip: Option<Skip>,
     is_volume_open: bool,
     is_volume_dragged: bool,
     is_audio_menu_open: bool,
@@ -98,6 +120,19 @@ impl Controls {
     /// Whether the mouse holds the volume slider.
     pub fn is_volume_dragged(&self) -> bool {
         self.is_volume_dragged
+    }
+
+    /// Shows a jump by some seconds. Those in the same direction add up while
+    /// they are shown.
+    pub fn skip(&mut self, seconds: i64) {
+        let before = self
+            .skip
+            .as_ref()
+            .filter(|skip| skip.is_shown() && skip.seconds.signum() == seconds.signum());
+        self.skip = Some(Skip {
+            seconds: seconds + before.map_or(0, |skip| skip.seconds),
+            last: Instant::now(),
+        });
     }
 
     /// Draws everything, and returns what was asked for.
@@ -385,8 +420,7 @@ impl Controls {
         let end = left + (right - left) * part;
         ui.painter()
             .rect_filled(line, height / 2.0, Color32::from_white_alpha(60));
-        ui.painter()
-            .rect_filled(line.with_max_x(end), height / 2.0, VIDEO);
+        draw_played(ui, line.with_max_x(end));
         let x_at = |time: i64| {
             left + (right - left) * (time as f64 / duration as f64).clamp(0.0, 1.0) as f32
         };
@@ -414,7 +448,7 @@ impl Controls {
             }
         }
         let radius = if is_active { 8.0 } else { 6.0 };
-        ui.painter().circle_filled(pos2(end, y), radius, VIDEO);
+        self.playhead(ui, window, pos2(end, y), radius);
         if let Some(pointer) = response.hover_pos() {
             let label = clock(time_at(pointer.x));
             let place = Rect::from_center_size(pos2(pointer.x, y - 28.0), vec2(64.0, 24.0));
@@ -435,6 +469,63 @@ impl Controls {
                 Color32::WHITE,
             );
         }
+    }
+
+    /// A dot, which grows to show how far the keyboard has jumped.
+    fn playhead(&self, ui: &Ui, window: Rect, center: Pos2, radius: f32) {
+        let shown = self.skip.as_ref().filter(|skip| skip.is_shown());
+        if let Some(skip) = shown {
+            let left = SKIP_SHOWN.saturating_sub(skip.last.elapsed());
+            ui.ctx().request_repaint_after(left);
+        }
+        let ease = egui::emath::easing::cubic_out;
+        let growth = ui.ctx().animate_bool_with_time_and_easing(
+            Id::unique("skip"),
+            shown.is_some(),
+            0.15,
+            ease,
+        );
+        let Some(skip) = self.skip.as_ref().filter(|_| growth > 0.0) else {
+            ui.painter().circle_filled(center, radius, PLAYED);
+            return;
+        };
+        let mut job = egui::text::LayoutJob::default();
+        let format = egui::TextFormat {
+            font_id: FontId::proportional(14.0),
+            color: Color32::WHITE,
+            coords: egui::epaint::text::VariationCoords::new([(b"wght", 700.0)]),
+            ..Default::default()
+        };
+        job.append(&skip_label(skip.seconds), 0.0, format);
+        let label = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let full = vec2((label.size().x + 18.0).max(38.0), 32.0);
+        let size = Vec2::splat(2.0 * radius) * (1.0 - growth) + full * growth;
+        // It stays inside the window at both ends of the bar.
+        let room = window.shrink2(vec2(size.x / 2.0 + 2.0, 0.0));
+        let center = pos2(center.x.max(room.left()).min(room.right()), center.y);
+        let place = Rect::from_center_size(center, size);
+        ui.painter().rect_filled(place, size.y / 2.0, PLAYED);
+        // The same shape again in thin strips, each a bit more pink.
+        let start = egui::lerp(place.x_range(), FADE_START);
+        let strips = 8;
+        let x_at = |strip: i32| egui::lerp(start..=place.right(), strip as f32 / strips as f32);
+        for strip in 0..strips {
+            let clip =
+                place
+                    .expand(1.0)
+                    .with_min_x(x_at(strip))
+                    .with_max_x(if strip + 1 == strips {
+                        place.right() + 1.0
+                    } else {
+                        x_at(strip + 1)
+                    });
+            let part = (strip + 1) as f32 / strips as f32 * growth;
+            let color = PLAYED.lerp_to_gamma(PLAYED_END, part);
+            ui.painter_at(clip).rect_filled(place, size.y / 2.0, color);
+        }
+        let mut painter = ui.painter().clone();
+        painter.multiply_opacity(growth);
+        painter.galley(center - label.size() / 2.0, label, Color32::WHITE);
     }
 
     fn audio_menu(
@@ -490,6 +581,12 @@ fn describe(stream: &Stream) -> String {
         channels => format!("{channels} channels"),
     }));
     parts.join(", ")
+}
+
+/// How far a jump went, such as +5.
+fn skip_label(seconds: i64) -> String {
+    let sign = if seconds < 0 { '\u{2212}' } else { '+' };
+    format!("{sign}{}", seconds.abs())
 }
 
 /// A time for people to read, such as 1:02:03.
@@ -607,6 +704,23 @@ fn shade(ui: &Ui, window: Rect) {
     };
     gradient(window.bottom() - 150.0, window.bottom(), 150);
     gradient(window.top() + 90.0, window.top(), 130);
+}
+
+/// The played part of the seek bar, which turns pink towards its end.
+fn draw_played(ui: &Ui, line: Rect) {
+    let painter = ui.painter();
+    painter.rect_filled(line, line.height() / 2.0, PLAYED);
+    let fade = line.with_min_x(egui::lerp(line.x_range(), FADE_START));
+    // Rectangles are moved to whole pixels, but not meshes.
+    let fade = fade.round_to_pixels(ui.ctx().pixels_per_point());
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(fade.left_top(), PLAYED);
+    mesh.colored_vertex(fade.left_bottom(), PLAYED);
+    mesh.colored_vertex(fade.right_top(), PLAYED_END);
+    mesh.colored_vertex(fade.right_bottom(), PLAYED_END);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    painter.add(mesh);
 }
 
 fn draw_play(ui: &Ui, center: Pos2) {
@@ -980,6 +1094,20 @@ mod tests {
         assert_eq!(clock(3_723_000_000_000), "1:02:03");
         assert_eq!(clock(-5), "0:00");
     }
+    #[test]
+    fn jumps_in_a_row_add_up() {
+        let mut controls = Controls::default();
+        let mut label = |seconds| {
+            controls.skip(seconds);
+            skip_label(controls.skip.as_ref().unwrap().seconds)
+        };
+        assert_eq!([5, 5, 10].map(&mut label), ["+5", "+10", "+20"]);
+        assert_eq!([-5, -5].map(&mut label), ["\u{2212}5", "\u{2212}10"]);
+        controls.skip.as_mut().unwrap().last -= SKIP_SHOWN;
+        controls.skip(-5);
+        assert_eq!(controls.skip.unwrap().seconds, -5);
+    }
+
     /// The volume control alone in a window, with a mouse.
     struct Bench {
         context: egui::Context,
