@@ -218,7 +218,7 @@ impl Open {
         proxy: EventLoopProxy<Message>,
     ) -> Result<Open, Box<dyn std::error::Error>> {
         let attributes = Window::default_attributes()
-            .with_title("Tracer Media Player")
+            .with_title("Tracer Player")
             .with_inner_size(LogicalSize::new(1120.0, 630.0))
             .with_min_inner_size(LogicalSize::new(420.0, 260.0))
             .with_visible(false);
@@ -306,13 +306,13 @@ impl Open {
                     player.play();
                 }
                 self.window
-                    .set_title(&format!("{} - Tracer Media Player", self.name));
+                    .set_title(&format!("{} - Tracer Player", self.name));
                 self.player = Some(player);
                 self.set_volume();
                 self.fit_window();
             }
             Err(error) => {
-                self.window.set_title("Tracer Media Player");
+                self.window.set_title("Tracer Player");
                 self.error = Some(error.to_string());
             }
         }
@@ -677,7 +677,7 @@ impl Open {
             {
                 rfd::MessageDialog::new()
                     .set_level(rfd::MessageLevel::Error)
-                    .set_title("Tracer Media Player")
+                    .set_title("Tracer Player")
                     .set_description(format!("The report cannot be saved: {error}"))
                     .show();
             }

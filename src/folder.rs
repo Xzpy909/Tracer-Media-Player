@@ -117,7 +117,7 @@ impl FolderReport {
     /// A list to send to somebody. It names no files.
     pub fn text(&self) -> String {
         let mut text = format!(
-            "Tracer gaps, found by Tracer Media Player {}\n{} files, {} without a gap",
+            "Tracer gaps, found by Tracer Player {}\n{} files, {} without a gap",
             env!("CARGO_PKG_VERSION"),
             self.checked,
             self.clean
