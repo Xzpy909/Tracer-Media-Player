@@ -1,4 +1,4 @@
-# Tracer Media Player
+# Tracer Player
 
 A media player for Windows whose only decoders are the tracers. It is made to
 find what they cannot do yet: whatever a tracer stops on is shown and put on a
