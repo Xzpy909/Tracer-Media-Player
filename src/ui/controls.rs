@@ -25,6 +25,8 @@ pub(super) const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x2b);
 
 /// Height of a pill, and of the buttons in it.
 const HEIGHT: f32 = 48.0;
+/// How much wider the volume button gets for its slider.
+const VOLUME_SLIDER: f32 = 72.0;
 /// Distance from the edge of the window.
 pub(super) const EDGE: f32 = 12.0;
 
@@ -82,13 +84,20 @@ pub struct Controls {
     drag: Option<i64>,
     /// The last time that dragging has jumped to.
     reached: Option<i64>,
+    is_volume_open: bool,
+    is_volume_dragged: bool,
     is_audio_menu_open: bool,
 }
 
 impl Controls {
     /// Whether something is going on that needs the controls.
     pub fn is_busy(&self) -> bool {
-        self.drag.is_some() || self.is_audio_menu_open
+        self.drag.is_some() || self.is_volume_dragged || self.is_audio_menu_open
+    }
+
+    /// Whether the mouse holds the volume slider.
+    pub fn is_volume_dragged(&self) -> bool {
+        self.is_volume_dragged
     }
 
     /// Draws everything, and returns what was asked for.
@@ -203,31 +212,7 @@ impl Controls {
         }
         left += HEIGHT + 8.0;
 
-        let volume = Rect::from_min_size(pos2(left, top), vec2(HEIGHT + 72.0, HEIGHT));
-        pill(ui, volume);
-        let speaker = Rect::from_min_size(volume.min, Vec2::splat(HEIGHT));
-        if button(ui, speaker, "mute") {
-            actions.push(Action::ToggleMute);
-        }
-        let level = if view.is_muted { 0.0 } else { view.volume };
-        draw_speaker(ui, speaker.center(), level);
-        let track = Rect::from_min_max(
-            pos2(speaker.right(), volume.top() + 8.0),
-            volume.max - vec2(16.0, 8.0),
-        );
-        let response = ui.interact(track, Id::unique("volume"), Sense::click_and_drag());
-        if let Some(pointer) = response.interact_pointer_pos() {
-            let value = (pointer.x - track.left()) / track.width();
-            actions.push(Action::Volume(value.clamp(0.0, 1.0)));
-        }
-        let line = Rect::from_center_size(track.center(), vec2(track.width(), 4.0));
-        let end = line.left() + line.width() * level;
-        ui.painter()
-            .rect_filled(line, 2.0, Color32::from_white_alpha(70));
-        ui.painter()
-            .rect_filled(line.with_max_x(end), 2.0, Color32::WHITE);
-        ui.painter()
-            .circle_filled(pos2(end, line.center().y), 6.0, Color32::WHITE);
+        let volume = self.volume(ui, pos2(left, top), view, actions);
         left = volume.right() + 8.0;
 
         let duration = player.duration();
@@ -291,6 +276,72 @@ impl Controls {
         if player.is_waiting() && player.is_playing() {
             spinner(ui, window.center());
         }
+    }
+
+    /// A round button, which widens into a slider under the mouse. Returns the
+    /// place it takes up right now.
+    fn volume(&mut self, ui: &mut Ui, min: Pos2, view: &View, actions: &mut Vec<Action>) -> Rect {
+        let id = Id::unique("volume");
+        let place_at = |openness: f32| {
+            Rect::from_min_size(min, vec2(HEIGHT + VOLUME_SLIDER * openness, HEIGHT))
+        };
+        let openness = |ui: &Ui, is_open: bool| {
+            let ease = egui::emath::easing::cubic_out;
+            ui.ctx()
+                .animate_bool_with_time_and_easing(id.with("open"), is_open, 0.15, ease)
+        };
+        // As wide as it was last drawn, to find out whether the mouse is on it.
+        let place = place_at(openness(ui, self.is_volume_open));
+        let area = ui.interact(place, id.with("area"), Sense::hover());
+        let speaker = Rect::from_min_size(min, Vec2::splat(HEIGHT));
+        let mute = ui.interact(speaker, id.with("mute"), Sense::click());
+        // The slider stays where it is, and the pill uncovers it.
+        let full = place_at(1.0);
+        let track = Rect::from_min_max(
+            pos2(speaker.right(), full.top() + 8.0),
+            full.max - vec2(16.0, 8.0),
+        );
+        let slider = ui.interact(track.intersect(place), id, Sense::click_and_drag());
+        self.is_volume_dragged = slider.is_pointer_button_down_on();
+        // Dragging something else across it does not open it.
+        let is_free = ui.ctx().dragged_id().is_none();
+        self.is_volume_open = self.is_volume_dragged || is_free && area.contains_pointer();
+        let openness = openness(ui, self.is_volume_open);
+        let place = place_at(openness);
+
+        if mute.clicked() {
+            actions.push(Action::ToggleMute);
+        }
+        if let Some(pointer) = slider.interact_pointer_pos() {
+            let value = (pointer.x - track.left()) / track.width();
+            actions.push(Action::Volume(value.clamp(0.0, 1.0)));
+        }
+        let level = if view.is_muted { 0.0 } else { view.volume };
+        pill(ui, place);
+        if self.is_volume_open {
+            ui.painter()
+                .rect_filled(place.shrink(4.0), HEIGHT / 2.0 - 4.0, HOVER);
+        }
+        draw_speaker(ui, speaker.center(), level);
+        if openness > 0.0 {
+            let mut painter = ui.painter_at(place.with_max_x(place.right() - 8.0));
+            painter.multiply_opacity(openness);
+            let line = Rect::from_center_size(track.center(), vec2(track.width(), 4.0));
+            let end = line.left() + line.width() * level;
+            painter.rect_filled(line, 2.0, Color32::from_white_alpha(70));
+            painter.rect_filled(line.with_max_x(end), 2.0, Color32::WHITE);
+            painter.circle_filled(pos2(end, line.center().y), 6.0, Color32::WHITE);
+        }
+        if self.is_volume_open {
+            let is_on_speaker = !self.is_volume_dragged && ui.rect_contains_pointer(speaker);
+            let (x, label, key) = match (is_on_speaker, level > 0.0) {
+                (false, _) => (full.center().x, "Volume", None),
+                (true, true) => (speaker.center().x, "Mute", Some("M")),
+                (true, false) => (speaker.center().x, "Unmute", Some("M")),
+            };
+            hint(ui, pos2(x, min.y - 44.0), label, key);
+        }
+        place
     }
 
     fn seek_bar(
@@ -492,6 +543,33 @@ fn button(ui: &Ui, place: Rect, name: &str) -> bool {
     response.clicked()
 }
 
+/// What a button does, and its key, in a small box around `center`.
+fn hint(ui: &Ui, center: Pos2, label: &str, key: Option<&str>) {
+    let layout = |words: &str, size: f32| {
+        let font = FontId::proportional(size);
+        ui.painter()
+            .layout_no_wrap(words.into(), font, Color32::WHITE)
+    };
+    let label = layout(label, 13.0);
+    let key = key.map(|key| layout(key, 11.0));
+    let key_width = key.as_ref().map_or(0.0, |_| 24.0);
+    let size = vec2(label.size().x + key_width + 20.0, 24.0);
+    let place = Rect::from_center_size(center, size);
+    ui.painter()
+        .rect_filled(place, 12.0, Color32::from_black_alpha(170));
+    let start = place.left_center() + vec2(10.0, -label.size().y / 2.0);
+    ui.painter().galley(start, label, Color32::WHITE);
+    if let Some(key) = key {
+        let frame = place.right_center() - vec2(18.0, 0.0);
+        let frame = Rect::from_center_size(frame, Vec2::splat(16.0));
+        let stroke = Stroke::new(1.0, Color32::from_white_alpha(150));
+        ui.painter()
+            .rect_stroke(frame, 4.0, stroke, StrokeKind::Inside);
+        let start = frame.center() - key.size() / 2.0;
+        ui.painter().galley(start, key, Color32::WHITE);
+    }
+}
+
 /// A button with words on it, which starts at `min`.
 pub(super) fn word_button(ui: &Ui, min: Pos2, label: &str, is_main: bool) -> (Rect, bool) {
     let color = if is_main { Color32::WHITE } else { CREAM };
@@ -556,22 +634,23 @@ fn arc(center: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) -> egui::S
 fn draw_speaker(ui: &Ui, center: Pos2, level: f32) {
     let white = Color32::WHITE;
     let painter = ui.painter();
-    let body = Rect::from_min_max(center + vec2(-10.0, -4.0), center + vec2(-5.0, 4.0));
-    painter.rect_filled(body, 1.0, white);
+    let stroke = Stroke::new(2.0, white);
     let cone = [
-        vec2(-6.0, -4.0),
-        vec2(0.0, -9.0),
-        vec2(0.0, 9.0),
-        vec2(-6.0, 4.0),
+        vec2(-10.0, -3.0),
+        vec2(-1.0, -9.0),
+        vec2(-1.0, 9.0),
+        vec2(-10.0, 3.0),
     ];
     let cone = cone.map(|by| center + by).to_vec();
-    painter.add(egui::Shape::convex_polygon(cone, white, Stroke::NONE));
-    let stroke = Stroke::new(2.0, white);
     if level <= 0.0 {
-        painter.line_segment([center + vec2(4.0, -4.0), center + vec2(11.0, 4.0)], stroke);
-        painter.line_segment([center + vec2(4.0, 4.0), center + vec2(11.0, -4.0)], stroke);
+        painter.add(egui::Shape::closed_line(cone, stroke));
+        let cross = center + vec2(8.0, 0.0);
+        for y in [-3.5, 3.5] {
+            painter.line_segment([cross + vec2(-3.5, -y), cross + vec2(3.5, y)], stroke);
+        }
         return;
     }
+    painter.add(egui::Shape::convex_polygon(cone, white, stroke));
     painter.add(arc(center + vec2(1.0, 0.0), 4.5, -1.0, 1.0, stroke));
     if level > 0.5 {
         painter.add(arc(center + vec2(1.0, 0.0), 9.0, -1.0, 1.0, stroke));
@@ -900,5 +979,105 @@ mod tests {
         assert_eq!(clock(754_900_000_000), "12:34");
         assert_eq!(clock(3_723_000_000_000), "1:02:03");
         assert_eq!(clock(-5), "0:00");
+    }
+    /// The volume control alone in a window, with a mouse.
+    struct Bench {
+        context: egui::Context,
+        controls: Controls,
+        time: f64,
+    }
+
+    impl Bench {
+        const MIN: Pos2 = pos2(68.0, 340.0);
+
+        fn new() -> Bench {
+            Bench {
+                context: egui::Context::default(),
+                controls: Controls::default(),
+                time: 0.0,
+            }
+        }
+
+        /// Lets half a second pass after the events.
+        fn pass(&mut self, events: &[egui::Event]) -> (Rect, Vec<Action>) {
+            let view = View {
+                name: "Moonforge",
+                volume: 0.5,
+                is_muted: false,
+                is_fullscreen: false,
+                is_panel_open: false,
+                opacity: 1.0,
+                error: None,
+                comparison: None,
+                has_folder: false,
+            };
+            let mut place = Rect::NOTHING;
+            let mut actions = Vec::new();
+            for frame in 0..10 {
+                self.time += 0.05;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+                    time: Some(self.time),
+                    events: if frame == 0 { events.to_vec() } else { vec![] },
+                    ..Default::default()
+                };
+                let _ = self.context.run_ui(input, |ui| {
+                    let volume = self.controls.volume(ui, Self::MIN, &view, &mut actions);
+                    place = volume;
+                });
+            }
+            (place, actions)
+        }
+
+        fn press(&mut self, pos: Pos2, pressed: bool) -> (Rect, Vec<Action>) {
+            self.pass(&[egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        }
+    }
+
+    const FULL: f32 = HEIGHT + VOLUME_SLIDER;
+
+    #[test]
+    fn volume_opens_only_under_the_mouse() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.pass(&[]).0.size(), Vec2::splat(HEIGHT));
+        // Where the slider would be, but the button is still round.
+        let slider = Bench::MIN + vec2(90.0, 24.0);
+        let moved = |pos| [egui::Event::PointerMoved(pos)];
+        assert_eq!(bench.pass(&moved(slider)).0.width(), HEIGHT);
+        let speaker = Bench::MIN + vec2(24.0, 24.0);
+        assert_eq!(bench.pass(&moved(speaker)).0.width(), FULL);
+        assert_eq!(bench.pass(&moved(slider)).0.width(), FULL);
+        assert_eq!(bench.pass(&[egui::Event::PointerGone]).0.width(), HEIGHT);
+    }
+
+    #[test]
+    fn volume_stays_open_while_dragged() {
+        let mut bench = Bench::new();
+        bench.pass(&[egui::Event::PointerMoved(Bench::MIN + vec2(24.0, 24.0))]);
+        let slider = Bench::MIN + vec2(76.0, 24.0);
+        bench.pass(&[egui::Event::PointerMoved(slider)]);
+        let (_, actions) = bench.press(slider, true);
+        assert_eq!(actions.last(), Some(&Action::Volume(0.5)));
+        let away = pos2(700.0, 50.0);
+        let (place, actions) = bench.pass(&[egui::Event::PointerMoved(away)]);
+        assert_eq!(place.width(), FULL);
+        assert_eq!(actions.last(), Some(&Action::Volume(1.0)));
+        assert!(bench.controls.is_busy());
+        assert_eq!(bench.press(away, false).0.width(), HEIGHT);
+        assert!(!bench.controls.is_busy());
+    }
+
+    #[test]
+    fn clicking_the_speaker_mutes() {
+        let mut bench = Bench::new();
+        let speaker = Bench::MIN + vec2(24.0, 24.0);
+        bench.pass(&[egui::Event::PointerMoved(speaker)]);
+        bench.press(speaker, true);
+        assert_eq!(bench.press(speaker, false).1, [Action::ToggleMute]);
     }
 }

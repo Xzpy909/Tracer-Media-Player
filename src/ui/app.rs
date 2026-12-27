@@ -85,6 +85,8 @@ struct Open {
     name: String,
     error: Option<String>,
     volume: f32,
+    /// The volume to go back to from silence.
+    last_volume: f32,
     is_muted: bool,
     is_panel_open: bool,
     modifiers: ModifiersState,
@@ -256,6 +258,7 @@ impl Open {
             name: String::new(),
             error: None,
             volume: 1.0,
+            last_volume: 1.0,
             is_muted: false,
             is_panel_open: false,
             modifiers: ModifiersState::empty(),
@@ -562,7 +565,11 @@ impl Open {
                 self.set_volume();
             }
             Action::ToggleMute => {
-                self.is_muted = !self.is_muted;
+                if self.volume > 0.0 {
+                    self.is_muted = !self.is_muted;
+                } else {
+                    self.volume = self.last_volume;
+                }
                 self.set_volume();
             }
             Action::ToggleFullscreen => {
@@ -697,6 +704,9 @@ impl Open {
     fn draw(&mut self, events: &ActiveEventLoop) {
         self.advance();
         self.advance_comparison();
+        if self.volume > 0.0 && !self.controls.is_volume_dragged() {
+            self.last_volume = self.volume;
+        }
         let opacity = self.opacity();
         let input = self.egui.take_egui_input(&self.window);
         let view = View {
