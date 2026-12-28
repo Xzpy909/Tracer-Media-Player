@@ -20,6 +20,9 @@ const TOO_MANY_LATE: u32 = 48;
 struct Times {
     /// `None` if it is not to be shown.
     shown: Option<(i64, i64)>,
+    /// Whether the file has no time for it. Then it follows the picture that is
+    /// shown before it, whatever the order in the file.
+    is_open: bool,
     bytes: usize,
     is_key: bool,
 }
@@ -36,6 +39,8 @@ struct Work<'a> {
     next_tag: i64,
     /// Where a packet without a time goes.
     next_time: i64,
+    /// When the last picture ends that came out.
+    last_end: i64,
     frame_duration: Option<i64>,
     /// The newest picture before the target. If there are no more, it is the
     /// one to show.
@@ -78,6 +83,7 @@ pub(super) fn decode(shared: &Shared) {
         times: HashMap::new(),
         next_tag: 0,
         next_time: 0,
+        last_end: 0,
         frame_duration: stream.video.as_ref().and_then(|video| video.frame_duration),
         skipped: None,
         has_picture: false,
@@ -110,6 +116,7 @@ impl Work<'_> {
                 self.generation = state.generation;
                 self.target = state.target;
                 self.next_time = state.target;
+                self.last_end = state.target;
                 drop(state);
                 self.times.clear();
                 self.skipped = None;
@@ -177,6 +184,7 @@ impl Work<'_> {
         self.next_tag += 1;
         let times = Times {
             shown,
+            is_open: packet.time.is_none(),
             bytes: packet.data.len(),
             is_key: packet.is_key,
         };
@@ -222,7 +230,15 @@ impl Work<'_> {
         self.has_picture = true;
         self.has_ever_worked = true;
         self.decoded += 1;
-        let times = picture.tag.and_then(|tag| self.times.remove(&tag));
+        let mut times = picture.tag.and_then(|tag| self.times.remove(&tag));
+        if let Some(times) = &mut times
+            && let Some((start, end)) = &mut times.shown
+        {
+            if times.is_open {
+                (*start, *end) = (self.last_end, self.last_end + *end - *start);
+            }
+            self.last_end = *end;
+        }
         self.keep_time(times.as_ref());
         let Some((time, end)) = times.and_then(|times| times.shown) else {
             return true;

@@ -4,17 +4,19 @@ A media player for Windows whose only decoders are the tracers. It is made to
 find what they cannot do yet: whatever a tracer stops on is shown and put on a
 list, and never handed to another decoder behind your back.
 
-It opens MKV, WebM, MP4 and MOV files.
+It opens MKV, WebM, MP4 and MOV files, and with `video-container-tracer` also TS,
+M2TS, MPG, VOB, AVI, FLV, WMV, OGV, OGM, RM, MXF, NUT, WTV and more.
 
 | | Tracer |
 | --- | --- |
-| Containers | `mkv-tracer`, `mp4-tracer` |
+| Containers | `mkv-tracer`, `mp4-tracer`, `video-container-tracer` |
 | Video | `av1-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer` |
-| Sound | `aac-tracer`, `opus-tracer`, and PCM without any |
+| Sound | `aac-tracer`, `opus-tracer`, `flac-tracer`, and `audio-tracer` for PCM, ADPCM, AC-3, E-AC-3, DTS, TrueHD, MP1, MP2, ALAC, Vorbis, WavPack and WMA |
 | Subtitles | `subtitle-tracer`, and `ass-tracer`, which draws all text |
 
-`flac-tracer` and `mp3-tracer` only read whole files, so FLAC and MP3 inside a
-video are on the list of gaps.
+`mp3-tracer` only reads whole files, so MP3 inside a video is on the list of gaps.
+So are the videos without a tracer here, such as MPEG-2, MPEG-4 Part 2, ProRes and
+WMV. Atmos and DTS:X play as their normal channels.
 
 ## Subtitles
 
@@ -23,7 +25,8 @@ opens a menu, which also names those that no tracer can read. There are three
 kinds:
 
 - Tracks of the file: SRT, ASS, SSA, WebVTT, PGS, VobSub, DVB, TextST, USF and
-  ARIB in MKV, and tx3g, WebVTT, TTML, CEA-608 and CEA-708 in MP4.
+  ARIB in MKV, tx3g, WebVTT, TTML, CEA-608 and CEA-708 in MP4, and PGS, DVB,
+  Teletext and others in TS and other files.
 - Captions inside of H.264 and HEVC video. They appear in the menu once some
   were found while playing.
 - Files of their own. Those beside the video that start with its name, such as

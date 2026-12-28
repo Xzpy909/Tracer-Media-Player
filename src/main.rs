@@ -8,7 +8,7 @@ use tracer_player::folder::{FolderReport, find_videos};
 use tracer_player::{check, ui};
 
 const HELP: &str = "\
-Plays MKV, WebM, MP4 and MOV files with the tracers.
+Plays MKV, MP4, MOV, AVI, TS and many other video files with the tracers.
 
 TracerPlayer [FILE] [--at TIME] [--paused]
     TIME is in seconds, or like 1:23 or 1:02:03.5

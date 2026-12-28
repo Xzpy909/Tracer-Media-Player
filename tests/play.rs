@@ -33,21 +33,58 @@ fn next_picture(player: &mut Player) -> i64 {
     panic!("no picture came");
 }
 
+/// Clips with 50 pictures and 2 seconds of sound, and their tracers for the
+/// container and the sound.
+const CLIPS: [(&str, &str, Option<&str>); 15] = [
+    ("h264_aac.mp4", "mp4-tracer", Some("aac-tracer")),
+    ("hevc_opus.mkv", "mkv-tracer", Some("opus-tracer")),
+    ("vp9_opus.webm", "mkv-tracer", Some("opus-tracer")),
+    ("vp8.webm", "mkv-tracer", None),
+    ("av1.mp4", "mp4-tracer", None),
+    ("lossless_flac.mkv", "mkv-tracer", Some("flac-tracer")),
+    ("h264_dts.mkv", "mkv-tracer", Some("audio-tracer")),
+    ("h264_truehd.mkv", "mkv-tracer", Some("audio-tracer")),
+    ("h264_wavpack.mkv", "mkv-tracer", Some("audio-tracer")),
+    ("h264_alac.mov", "mp4-tracer", Some("audio-tracer")),
+    (
+        "h264_ac3.ts",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
+    (
+        "hevc_eac3.m2ts",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
+    (
+        "h264_adpcm.avi",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
+    (
+        "h264_wma.wmv",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
+    (
+        "vp8_vorbis.ogv",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
+];
+
 #[test]
 fn decodes_every_codec() {
-    for name in [
-        "h264_aac.mp4",
-        "hevc_opus.mkv",
-        "vp9_opus.webm",
-        "vp8.webm",
-        "av1.mp4",
-    ] {
+    for (name, container, sound) in CLIPS {
         let report = check(&clip(name), None).unwrap();
         assert!(report.is_clean(), "{name}: {}", report.text());
+        assert_eq!(report.container, container, "{name}");
+        let mut tracer = None;
         for stream in &report.streams {
             match stream.stream.kind {
                 StreamKind::Video => assert_eq!(stream.output, 50, "{name}"),
                 _ => {
+                    tracer = stream.stream.codec.tracer();
                     let length = stream.output as f64 / f64::from(stream.sample_rate);
                     assert!(
                         (1.9..2.2).contains(&length),
@@ -56,34 +93,30 @@ fn decodes_every_codec() {
                 }
             }
         }
+        assert_eq!(tracer, sound, "{name}");
     }
 }
 
 #[test]
 fn lists_gaps() {
-    let report = check(&clip("lossless_flac.mkv"), None).unwrap();
-    let gaps: Vec<_> = report
-        .gaps
-        .list()
-        .iter()
-        .map(|gap| (gap.kind, gap.tracer))
-        .collect();
-    assert!(
-        gaps.contains(&(GapKind::Unsupported, Some("r264-tracer"))),
-        "{gaps:?}"
-    );
-    assert!(
-        gaps.contains(&(GapKind::NoTracer, Some("flac-tracer"))),
-        "{gaps:?}"
-    );
     let report = check(&clip("prores_pcm.mov"), None).unwrap();
     assert_eq!(report.gaps.list().len(), 1);
-    assert_eq!(report.gaps.list()[0].codec, "ProRes");
+    let gap = &report.gaps.list()[0];
+    assert_eq!(
+        (gap.kind, gap.codec.as_str()),
+        (GapKind::NoTracer, "ProRes")
+    );
 }
 
 #[test]
 fn plays_in_time() {
-    for name in ["h264_aac.mp4", "av1.mp4"] {
+    for name in [
+        "h264_aac.mp4",
+        "av1.mp4",
+        "h264_adpcm.avi",
+        "h264_wma.wmv",
+        "h264_truehd.mkv",
+    ] {
         let mut player = open(name, 0);
         assert_eq!(next_picture(&mut player), 0);
         player.play();
@@ -132,18 +165,21 @@ fn measures_what_it_does() {
 
 #[test]
 fn jumps_to_the_right_picture() {
-    for name in [
-        "h264_aac.mp4",
-        "hevc_opus.mkv",
-        "vp9_opus.webm",
-        "vp8.webm",
-        "av1.mp4",
-    ] {
-        let mut player = open(name, 1500 * MILLI);
-        assert_eq!(next_picture(&mut player), 1480, "{name}");
-        for (target, expected) in [(100, 80), (1999, 1960), (1000, 1000), (990, 960)] {
-            player.seek(target * MILLI);
-            assert_eq!(next_picture(&mut player), expected, "{name} at {target} ms");
+    for (name, ..) in CLIPS {
+        // In some of them the sound starts a little before the pictures.
+        let first = next_picture(&mut open(name, 0));
+        assert!(first < 40, "{name} starts at {first} ms");
+        // That time is rounded down.
+        let shift = first + i64::from(first > 0);
+        let mut player = open(name, (1500 + shift) * MILLI);
+        assert_eq!(next_picture(&mut player), 1480 + first, "{name}");
+        for (target, expected) in [(100, 80), (1990, 1960), (1000, 1000), (990, 960)] {
+            player.seek((target + shift) * MILLI);
+            assert_eq!(
+                next_picture(&mut player),
+                expected + first,
+                "{name} at {target} ms"
+            );
         }
         assert!(
             player.gaps().list().is_empty(),
@@ -182,11 +218,4 @@ fn plays_the_rest_around_a_gap() {
     let time = start.elapsed().as_secs_f64();
     assert!((0.3..1.0).contains(&time), "it took {time} s");
     assert_eq!(player.missing_video().unwrap().kind, GapKind::NoTracer);
-
-    let player = open("lossless_flac.mkv", 0);
-    while player.missing_video().is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        sleep(Duration::from_millis(5));
-    }
-    assert_eq!(player.missing_video().unwrap().tracer, Some("r264-tracer"));
 }

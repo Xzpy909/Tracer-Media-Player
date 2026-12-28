@@ -16,7 +16,7 @@ use super::controls::{Action, COVERED, Controls, View};
 use super::folder::FolderCheck;
 use super::frame::edge_at;
 use super::video::{VideoRenderer, fit, shape_of};
-use crate::media::StreamKind;
+use crate::media::{EXTENSIONS, StreamKind};
 use crate::player::{Player, Step, SubtitleView, is_subtitle_name};
 
 const SECOND: i64 = 1_000_000_000;
@@ -856,10 +856,7 @@ impl Open {
 
     fn ask_for_file(&self) {
         let dialog = rfd::FileDialog::new()
-            .add_filter(
-                "Videos",
-                &["mkv", "webm", "mka", "mp4", "m4v", "mov", "m4a"],
-            )
+            .add_filter("Videos", EXTENSIONS)
             .add_filter(
                 "Subtitles",
                 &[

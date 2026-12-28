@@ -1308,7 +1308,7 @@ fn start_screen(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
     );
     let (hint, color) = match view.error {
         Some(error) => (format!("{}: {error}", view.name), WARNING),
-        None => ("MKV, WebM, MP4 or MOV".into(), FAINT),
+        None => ("MKV, MP4, AVI, TS and many more".into(), FAINT),
     };
     let font = FontId::proportional(15.0);
     let galley = ui
