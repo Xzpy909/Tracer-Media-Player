@@ -1133,25 +1133,32 @@ fn draw_speaker(center: Pos2, level: f32) -> Vec<egui::Shape> {
     shapes
 }
 
+/// Two arrows, away from each other to make the picture larger, or towards each
+/// other to make it smaller.
 fn draw_fullscreen(center: Pos2, is_on: bool) -> Vec<egui::Shape> {
     let stroke = Stroke::new(2.0, Color32::WHITE);
-    let (corner, arm) = if is_on { (4.0, 5.0) } else { (9.0, -5.0) };
-    let signs = [
-        vec2(-1.0, -1.0),
-        vec2(1.0, -1.0),
-        vec2(1.0, 1.0),
-        vec2(-1.0, 1.0),
-    ];
-    let shape = |sign: Vec2| {
-        let tip = center + sign * corner;
-        let points = vec![
+    // How far the point and the other end are from the center.
+    let (point, end, arm) = if is_on {
+        (1.0, 9.0, 6.5)
+    } else {
+        (9.0, 2.0, -5.5)
+    };
+    let arrow = |sign: Vec2| {
+        let tip = center + sign * point;
+        let head = vec![
             tip + vec2(sign.x * arm, 0.0),
             tip,
             tip + vec2(0.0, sign.y * arm),
         ];
-        egui::Shape::line(points, stroke)
+        [
+            egui::Shape::line_segment([tip, center + sign * end], stroke),
+            egui::Shape::line(head, stroke),
+        ]
     };
-    signs.map(shape).into()
+    [vec2(1.0, -1.0), vec2(-1.0, 1.0)]
+        .into_iter()
+        .flat_map(arrow)
+        .collect()
 }
 
 /// "CC" in a frame, which is filled while subtitles are on.
