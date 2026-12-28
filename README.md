@@ -54,6 +54,7 @@ window can be moved by dragging any empty part of it or the picture.
 | 0 to 9 | Go to 0 to 90 % |
 | ↑, ↓, M | Louder, quieter, mute |
 | F, double click | Full screen, without pausing |
+| Q | Quit |
 | Ctrl+I | Which tracer does what, how long pictures take, and the gaps |
 | Ctrl+D | Compare with FFmpeg |
 | N, P | Next or previous difference, while comparing |

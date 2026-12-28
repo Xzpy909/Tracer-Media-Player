@@ -573,7 +573,9 @@ impl Open {
     fn press(&mut self, event: &KeyEvent) {
         let by = |open: &mut Open, seconds: i64| {
             if let Some(player) = &mut open.player {
-                player.seek(player.position() + seconds * SECOND);
+                let from = player.position();
+                player.seek(from + seconds * SECOND);
+                open.controls.glide(from, player.position());
                 open.controls.skip(seconds);
             }
         };
@@ -587,6 +589,7 @@ impl Open {
             Key::Character("i" | "I") if is_control => self.act(Action::TogglePanel),
             Key::Character("d" | "D") if is_control => self.act(Action::ToggleCompare),
             _ if is_control || self.modifiers.alt_key() => return,
+            Key::Character("q" | "Q") => self.act(Action::CloseWindow),
             _ if self.is_folder_shown => {
                 if event.logical_key == Key::Named(NamedKey::Escape) {
                     self.act(Action::CloseFolder);
@@ -626,7 +629,9 @@ impl Open {
             Key::Character(digit) if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 let tenths = i64::from(digit.as_bytes()[0] - b'0');
                 if let Some(player) = &mut self.player {
+                    let from = player.position();
                     player.seek(player.duration() / 10 * tenths);
+                    self.controls.glide(from, player.position());
                 }
             }
             _ => return,
@@ -823,7 +828,6 @@ impl Open {
             volume: self.volume,
             is_muted: self.is_muted,
             is_fullscreen: self.window.fullscreen().is_some(),
-            is_maximized: self.window.is_maximized(),
             is_panel_open: self.is_panel_open,
             opacity,
             error: self.error.as_deref(),
