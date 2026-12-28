@@ -4,12 +4,14 @@ use std::time::Instant;
 
 use super::output::Block;
 use super::{SECOND, Shared, State, Step};
-use crate::media::{AudioDecoder, Mixer, Packet, Resampler, Sound, Stream, Trouble};
+use crate::media::{AudioDecoder, Mixer, Packet, Resampler, Sound, Stream, Trouble, TroubleKind};
 
 /// How much sound to have ready, in nanoseconds.
 pub(super) const SOUND_AHEAD: i64 = SECOND / 2;
 /// Times in files are rounded. Packets this close still follow each other.
 const TOLERANCE: i64 = SECOND / 50;
+/// The same if a decoder keeps back a part of each packet.
+const LATE_TOLERANCE: i64 = SECOND / 2;
 
 struct Work<'a> {
     shared: &'a Shared,
@@ -63,6 +65,12 @@ pub(super) fn decode(shared: &Shared) {
             continue;
         }
         let Some(packet) = state.audio.packets.pop_front() else {
+            drop(state);
+            work.finish();
+            let mut state = shared.lock();
+            if state.generation != work.generation {
+                continue;
+            }
             state.is_audio_done = true;
             shared.start_if_ready(&state);
             drop(state);
@@ -85,12 +93,12 @@ fn hidden(packet: &Packet) -> (i64, i64) {
         return (i64::MAX, 0);
     }
     let Some(time) = packet.time else {
-        return (0, packet.trim_end);
+        return (packet.trim_start, packet.trim_end);
     };
-    let start = packet.shown.start.saturating_sub(time).max(0);
+    let start = packet.shown.start.saturating_sub(time);
     let end = time + packet.duration.unwrap_or(0);
     let trim = end.saturating_sub(packet.shown.end).max(0);
-    (start, trim.max(packet.trim_end))
+    (start.max(packet.trim_start), trim.max(packet.trim_end))
 }
 
 impl Work<'_> {
@@ -106,7 +114,13 @@ impl Work<'_> {
         self.decoder = None;
         if let Some(stream) = stream {
             match AudioDecoder::new(&stream) {
-                Ok(decoder) => self.decoder = Some(decoder),
+                Ok(mut decoder) => {
+                    if self.target > 0 {
+                        // It starts in the middle of the file.
+                        decoder.reset();
+                    }
+                    self.decoder = Some(decoder);
+                }
                 Err(trouble) => {
                     self.report(trouble, None);
                     // Nobody has to wait for it then.
@@ -121,6 +135,10 @@ impl Work<'_> {
     }
 
     fn report(&self, trouble: Trouble, time: Option<i64>) {
+        // The first packets after a jump may need some before it.
+        if trouble.kind == TroubleKind::Missing && self.target > 0 {
+            return;
+        }
         let State { gaps, audio, .. } = &mut *self.shared.lock();
         if let Some(stream) = &audio.stream {
             gaps.add_trouble(stream, trouble, time, None);
@@ -134,7 +152,8 @@ impl Work<'_> {
         let start = Instant::now();
         let result = decoder.decode(&packet.data);
         let spent = start.elapsed();
-        let mut sound = match result {
+        let is_late = decoder.is_late();
+        let sound = match result {
             Ok(sound) => sound,
             Err(trouble) => {
                 // What follows must not move to the place of this packet.
@@ -142,18 +161,45 @@ impl Work<'_> {
                 return self.report(trouble, packet.time);
             }
         };
+        let length = sound.len() as i64 * SECOND / i64::from(sound.sample_rate.max(1));
+        if length > 0 {
+            let mut state = self.shared.lock();
+            state.measures.add_for(Step::Sound, spent, length);
+        }
+        let tolerance = if is_late { LATE_TOLERANCE } else { TOLERANCE };
+        let follows = |&time: &i64| packet.time.is_none_or(|t| (t - time).abs() < tolerance);
+        let continued = self.time.filter(follows);
+        self.play(sound, continued, packet.time, hidden(packet));
+    }
+
+    /// Plays what the decoder kept back up to the end.
+    fn finish(&mut self) {
+        let Some(decoder) = &mut self.decoder else {
+            return;
+        };
+        match decoder.finish() {
+            Ok(sound) => self.play(sound, self.time, None, (0, 0)),
+            Err(trouble) => self.report(trouble, None),
+        }
+    }
+
+    /// Plays sound that goes on at a time, or else starts at another one.
+    fn play(
+        &mut self,
+        mut sound: Sound,
+        continued: Option<i64>,
+        time: Option<i64>,
+        (hidden_start, hidden_end): (i64, i64),
+    ) {
+        if let Some(trouble) = sound.trouble.take() {
+            self.report(trouble, time);
+        }
         if sound.is_empty() || sound.speakers.is_empty() {
             return;
         }
         let rate = i64::from(sound.sample_rate.max(1));
         let nanos = |samples: usize| samples as i64 * SECOND / rate;
-        let length = nanos(sound.len());
-        let mut state = self.shared.lock();
-        state.measures.add_for(Step::Sound, spent, length);
-        drop(state);
-        let follows = |&time: &i64| packet.time.is_none_or(|t| (t - time).abs() < TOLERANCE);
-        let continued = self.time.filter(follows);
-        let Some(start) = continued.or(packet.time) else {
+        let Some(start) = continued.or(time) else {
             return;
         };
         if continued.is_none() {
@@ -163,7 +209,6 @@ impl Work<'_> {
         self.time = Some(end);
 
         // Cut off what is not to be heard.
-        let (hidden_start, hidden_end) = hidden(packet);
         let late = self.target.max(0) - start;
         let samples = |nanos: i64| (nanos.max(0) as i128 * rate as i128 / SECOND as i128) as usize;
         let cut_start = samples(hidden_start.max(late)).min(sound.len());
@@ -245,6 +290,7 @@ mod tests {
             duration: Some(duration),
             is_key: true,
             shown,
+            trim_start: 0,
             trim_end: 0,
             addition: None,
             data: Vec::new(),

@@ -34,10 +34,11 @@ pub(super) fn older_name(codec: Codec, fourcc: Option<[u8; 4]>) -> &'static str 
     }
 }
 
-/// What MKV has for a format that has no name of its own there.
+/// What MKV and AVI have for a format besides its name, or in place of it.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Header {
     pub fourcc: [u8; 4],
+    pub size: Option<(u32, u32)>,
     pub bits_per_pixel: Option<u16>,
     pub config: Option<Vec<u8>>,
     /// Whether the times are in the order of the packets.
@@ -59,6 +60,7 @@ impl Header {
                     } else {
                         *first
                     },
+                    size: None,
                     bits_per_pixel: None,
                     config: None,
                     has_decoding_times: false,
@@ -69,9 +71,10 @@ impl Header {
     }
 
     /// Reads a `BITMAPINFOHEADER`, as AVI files have it.
-    fn in_bitmap(data: &[u8]) -> Option<Header> {
+    pub fn in_bitmap(data: &[u8]) -> Option<Header> {
         const SIZE: usize = 40;
-        let size = u32::from_le_bytes(*data.first_chunk()?) as usize;
+        let number = |at: usize| Some(u32::from_le_bytes(*data.get(at..)?.first_chunk()?));
+        let size = number(0)? as usize;
         // The configuration can count as a part of it. There may be a byte more
         // to make the length even.
         let end = if (SIZE + 1..data.len()).contains(&size) {
@@ -82,6 +85,9 @@ impl Header {
         let config = data.get(SIZE..end)?;
         Some(Header {
             fourcc: *data[16..].first_chunk()?,
+            // The height is negative if the first row is at the top.
+            size: Some((number(4)?, (number(8)? as i32).unsigned_abs()))
+                .filter(|&(width, height)| width > 0 && height > 0),
             bits_per_pixel: Some(u16::from_le_bytes([data[14], data[15]])),
             config: Some(config.to_vec()).filter(|config| !config.is_empty()),
             has_decoding_times: true,
@@ -127,12 +133,15 @@ mod tests {
     fn reads_what_avi_files_have() {
         let mut data = vec![0; 40];
         data[0] = 43;
+        data[4..8].copy_from_slice(&320u32.to_le_bytes());
+        data[8..12].copy_from_slice(&(-240i32).to_le_bytes());
         data[14] = 24;
         data[16..20].copy_from_slice(b"HFYU");
         data.extend([1, 2, 3, 0]);
         let read = |data: &[u8]| Header::in_matroska("V_MS/VFW/FOURCC", data);
         let mut header = Header {
             fourcc: *b"HFYU",
+            size: Some((320, 240)),
             bits_per_pixel: Some(24),
             config: Some(vec![1, 2, 3]),
             has_decoding_times: true,

@@ -17,7 +17,8 @@ use std::time::Duration;
 use crate::check::add_source_error;
 use crate::gaps::GapLog;
 use crate::media::{
-    Color, Picture, Plane, Samples, Source, Stream, StreamKind, Trouble, VideoDecoder, VideoFormat,
+    Color, EXTENSIONS, Picture, Plane, Samples, Source, Stream, StreamKind, Trouble, VideoDecoder,
+    VideoFormat,
 };
 
 const SECOND: i64 = 1_000_000_000;
@@ -132,7 +133,9 @@ struct Pictures {
     source: Source,
     stream: Stream,
     decoder: VideoDecoder,
-    times: HashMap<i64, (i64, i64)>,
+    /// Start and end, and whether the file has no time for it.
+    times: HashMap<i64, (i64, i64, bool)>,
+    last_end: i64,
     next_tag: i64,
     next_time: i64,
     start: i64,
@@ -167,6 +170,7 @@ impl Pictures {
             stream,
             decoder,
             times: HashMap::new(),
+            last_end: start,
             next_tag: 0,
             next_time: start,
             start,
@@ -182,7 +186,14 @@ impl Pictures {
             match self.decoder.next_picture() {
                 Ok(Some(picture)) => {
                     let times = picture.tag.and_then(|tag| self.times.remove(&tag));
-                    let Some((start, end)) = times else { continue };
+                    let Some((mut start, mut end, is_open)) = times else {
+                        continue;
+                    };
+                    if is_open {
+                        // It follows the one before.
+                        (start, end) = (self.last_end, self.last_end + end - start);
+                    }
+                    self.last_end = end;
                     if picture.is_damaged {
                         self.report(Trouble::damaged_picture(), start);
                     }
@@ -213,7 +224,8 @@ impl Pictures {
                     let shown = time.max(packet.shown.start)..self.next_time.min(packet.shown.end);
                     let tag = self.next_tag;
                     self.next_tag += 1;
-                    self.times.insert(tag, (shown.start, shown.end));
+                    let is_open = packet.time.is_none();
+                    self.times.insert(tag, (shown.start, shown.end, is_open));
                     self.times.retain(|&known, _| known + 256 > tag);
                     if let Err(trouble) = self.decoder.decode(&packet.data, tag) {
                         self.report(trouble, time);
@@ -300,15 +312,20 @@ struct Format {
 
 impl Ffmpeg {
     /// `video` counts the videos in the file. With a `limit`, it stops after so
-    /// many pictures from `start` on. `rgb_depth` is for [`filter`].
+    /// many pictures from `start` on. FFmpeg's times in this file are `shift` later
+    /// than those of the tracer, unless they are the same. `rgb_depth` is for
+    /// [`filter`].
     fn start(
         program: &Path,
         path: &Path,
         video: usize,
         start: i64,
         limit: Option<u32>,
+        shift: Option<i64>,
         rgb_depth: Option<u8>,
     ) -> Result<Ffmpeg, String> {
+        let is_shifted = shift.is_some();
+        let shift = shift.unwrap_or(0);
         let mut command = Command::new(program);
         command.args([
             "-hide_banner",
@@ -320,12 +337,21 @@ impl Ffmpeg {
             "-flags",
             "+bitexact",
         ]);
+        let mut filter = filter(rgb_depth);
         if start > 0 {
-            let seconds = format!("{}.{:09}", start / SECOND, start % SECOND);
-            command.args(["-seek_timestamp", "1", "-ss", &seconds]);
+            let seconds = |time: i64| format!("{}.{:09}", time / SECOND, time % SECOND);
+            let mut jump = (start + shift).max(0);
+            if is_shifted {
+                // FFmpeg may jump too far where the file has no index.
+                filter = format!("select=gte(t\\,{}),{filter}", seconds(jump));
+                jump = (jump - 10 * SECOND).max(0);
+            }
+            if jump > 0 {
+                command.args(["-seek_timestamp", "1", "-ss", &seconds(jump)]);
+            }
         }
         command.arg("-i").arg(path);
-        command.args(["-map", &format!("0:v:{video}"), "-vf", &filter(rgb_depth)]);
+        command.args(["-map", &format!("0:v:{video}"), "-vf", &filter]);
         command.args(["-fps_mode", "passthrough"]);
         if let Some(limit) = limit {
             command.args(["-frames:v", &limit.to_string()]);
@@ -366,7 +392,7 @@ impl Ffmpeg {
                 };
                 for (number, time) in parse_times(&line) {
                     let time = i128::from(time) * i128::from(part) * i128::from(SECOND);
-                    let time = (time / i128::from(whole)) as i64;
+                    let time = (time / i128::from(whole)) as i64 - shift;
                     let _ = time_sender.send((number, time));
                 }
             }
@@ -565,7 +591,7 @@ fn find_lag(ffmpeg: &Path, path: &Path, stream: &Stream) -> Result<Option<[i64; 
         return Ok(None);
     };
     let video = video_number(own.source.streams(), stream.index);
-    let mut other = Ffmpeg::start(ffmpeg, path, video, 0, Some(2), None)?;
+    let mut other = Ffmpeg::start(ffmpeg, path, video, 0, Some(2), None, None)?;
     let other = other.next()?.and(other.next()?);
     let is_later = other.is_some_and(|(time, _)| time > second + SECOND / 200);
     Ok(is_later.then_some([first, second]))
@@ -594,11 +620,12 @@ pub fn compare(
 ) -> Result<GapLog, String> {
     let mut pictures = Pictures::open(path, settings.start)?;
     let video = video_number(pictures.source.streams(), pictures.stream.index);
+    let ffmpeg = &settings.ffmpeg;
     let mut first = pictures.next();
     let rgb_depth = first.as_ref().and_then(|(.., picture)| rgb_depth(picture));
     let mut start = settings.start;
     let mut lag = None;
-    if let Some(known) = find_lag(&settings.ffmpeg, path, &pictures.stream)? {
+    if let Some(known) = find_lag(ffmpeg, path, &pictures.stream)? {
         let mut known = VecDeque::from(known);
         if let Some(&(time, ..)) = first.as_ref().filter(|_| start > 0) {
             known = [time].into();
@@ -607,7 +634,8 @@ pub fn compare(
         }
         lag = Some(LagUndoer { known, last: None });
     }
-    let mut ffmpeg = Ffmpeg::start(&settings.ffmpeg, path, video, start, None, rgb_depth)?;
+    let shift = shift(ffmpeg, path, &pictures.source, video)?;
+    let mut ffmpeg = Ffmpeg::start(ffmpeg, path, video, start, None, shift, rgb_depth)?;
     let is_over = |time: i64| settings.until.is_some_and(|until| time >= until);
     thread::scope(|scope| {
         // Both sides work at the same time, a few pictures ahead.
@@ -688,6 +716,21 @@ pub fn compare(
     })
 }
 
+/// How much later FFmpeg's times are than those of the tracer.
+/// `video-container-tracer` counts from the start of the file, while a
+/// recording of a broadcast may start at any time.
+fn shift(ffmpeg: &Path, path: &Path, source: &Source, video: usize) -> Result<Option<i64>, String> {
+    if source.tracer() != "video-container-tracer" {
+        return Ok(None);
+    }
+    let first = Pictures::open(path, 0)?.next();
+    let other = Ffmpeg::start(ffmpeg, path, video, 0, Some(1), None, None)?.next()?;
+    Ok(match (first, other) {
+        (Some((start, ..)), Some((time, _))) => Some(time - start),
+        _ => Some(0),
+    })
+}
+
 /// How many videos come before a stream.
 fn video_number(streams: &[Stream], index: usize) -> usize {
     streams[..index]
@@ -707,16 +750,16 @@ pub fn reference(
     let source = Source::open(path).map_err(|error| error.to_string())?;
     let stream = choose_video(source.streams()).ok_or("the file has no video")?;
     let video = video_number(source.streams(), stream.index);
-    if find_lag(ffmpeg, path, stream)?.is_some() {
+    let rgb_depth = own.and_then(rgb_depth);
+    let start =
+        |start, shift| Ffmpeg::start(ffmpeg, path, video, start, Some(1), shift, rgb_depth)?.next();
+    let next = if find_lag(ffmpeg, path, stream)?.is_some() {
         // The next time is the one that it has there.
-        let rgb_depth = own.and_then(rgb_depth);
-        let next = Ffmpeg::start(ffmpeg, path, video, time + NEAR, Some(1), rgb_depth)?.next()?;
-        let picture = next.map(|(_, picture)| (time, picture));
-        return picture.ok_or_else(|| "FFmpeg has no picture here".into());
-    }
-    let start = (time - NEAR).max(0);
-    let next =
-        Ffmpeg::start(ffmpeg, path, video, start, Some(1), own.and_then(rgb_depth))?.next()?;
+        start(time + NEAR, None)?.map(|(_, picture)| (time, picture))
+    } else {
+        // A little earlier, because times are rounded in different ways.
+        start((time - NEAR).max(0), shift(ffmpeg, path, &source, video)?)?
+    };
     next.ok_or_else(|| "FFmpeg has no picture here".into())
 }
 
@@ -874,7 +917,7 @@ pub fn difference_picture(picture: &Picture, reference: &Picture) -> Option<Pict
 pub(crate) fn is_video_name(path: &Path) -> bool {
     let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
     let extension = extension.to_ascii_lowercase();
-    ["mkv", "webm", "mka", "mp4", "m4v", "mov", "m4a"].contains(&extension.as_str())
+    EXTENSIONS.contains(&extension.as_str())
 }
 
 #[cfg(test)]

@@ -213,6 +213,6 @@ mod tests {
         );
         assert!(report.starts_with(&line), "{report}");
         assert_eq!(commit("r264-tracer").len(), 8);
-        assert_eq!(commit("flac-tracer"), "(not used)");
+        assert_eq!(commit("mp3-tracer"), "(not used)");
     }
 }

@@ -28,7 +28,9 @@ impl SubtitleDecoder {
             .video
             .as_ref()
             .map(|video| (video.width, video.height));
-        let config = video.config.as_deref().unwrap_or_default();
+        // Without one, start codes are expected.
+        let config = video.config.as_deref().filter(|_| !video.has_start_codes);
+        let config = config.unwrap_or_default();
         SubtitleDecoder::with_format(video.captions?, config, size).ok()
     }
 

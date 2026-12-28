@@ -55,15 +55,36 @@ fn agrees_with_ffmpeg() {
         "prores.mkv",
         "theora.mkv",
         "wmv2.mkv",
+        "lossless_flac.mkv",
+        "h264_ac3.ts",
+        "hevc_eac3.m2ts",
+        // These have no times for some pictures.
+        "h264_adpcm.avi",
+        "h264_wma.wmv",
+        "mpeg2_mp2.mpg",
+        "mpeg4_adpcm.avi",
+        "wmv2_wma.wmv",
+        "spark.flv",
+        "theora_vorbis.ogv",
     ] {
         assert_eq!(count(name, &settings), 50, "{name}");
     }
+    assert_eq!(count("prores_pcm.mov", &settings), 10);
     settings.start = 1000 * MILLISECOND;
     settings.until = Some(1200 * MILLISECOND);
-    assert_eq!(count("hevc_opus.mkv", &settings), 5);
-    assert_eq!(count("mpeg4_avi.mkv", &settings), 5);
-    let gap = compare(&clip("lossless_flac.mkv"), &settings, |_| true);
-    assert!(gap.unwrap_err().contains("lossless"));
+    for name in [
+        "hevc_opus.mkv",
+        "mpeg4_avi.mkv",
+        "h264_ac3.ts",
+        "h264_adpcm.avi",
+        "mpeg2_mp2.mpg",
+        "mpeg4_adpcm.avi",
+        "wmv2_wma.wmv",
+    ] {
+        assert_eq!(count(name, &settings), 5, "{name}");
+    }
+    let gap = compare(&clip("animation_pcm.mov"), &settings, |_| true);
+    assert!(gap.unwrap_err().contains("no tracer for rle"));
 }
 
 #[test]
@@ -83,23 +104,23 @@ fn gets_one_picture_from_ffmpeg() {
 #[test]
 fn sorts_the_gaps_of_a_folder() {
     let videos = find_videos(&clip("")).unwrap();
-    assert_eq!(videos.len(), 16);
+    assert_eq!(videos.len(), 31);
     let mut report = FolderReport::default();
     for video in &videos {
         report.check_file(video, None);
     }
     // The same gap in another file.
     let copy = Path::new("Moonforge.mkv");
-    let lossless = tracer_player::check::check(&clip("lossless_flac.mkv"), None).unwrap();
-    report.add_report(copy, &lossless);
-    assert_eq!((report.checked, report.clean), (17, 14));
+    let other = tracer_player::check::check(&clip("animation_pcm.mov"), None).unwrap();
+    report.add_report(copy, &other);
+    assert_eq!((report.checked, report.clean), (32, 29));
     let files: Vec<usize> = report.gaps.iter().map(|gap| gap.files.len()).collect();
-    assert_eq!(files, [2, 2, 1]);
+    assert_eq!(files, [2, 1]);
     let text = report.text();
-    assert!(text.contains("2 files: r264-tracer"), "{text}");
-    assert!(text.contains("High 4:4:4 Predictive"), "{text}");
+    assert!(text.contains("2 files: rle"), "{text}");
+    assert!(text.contains("1 file: mp3-tracer"), "{text}");
     assert!(
-        !text.contains("Moonforge") && !text.contains(".mkv"),
+        !text.contains("Moonforge") && !text.contains(".avi"),
         "{text}"
     );
 }

@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "aac-tracer"
-version = "0.1.0"
-source = "git+https://github.com/Xzpy909/aac-tracer?rev=32f4e92269d6d1571befc2e7fd58477233e0b0a4#32f4e92269d6d1571befc2e7fd58477233e0b0a4"
+version = "1.0.0"
+source = "git+https://github.com/Xzpy909/aac-tracer?rev=3a4599776f22a14a8279905a833a5d3589ee7c61#3a4599776f22a14a8279905a833a5d3589ee7c61"
 
 [[package]]
 name = "ab_glyph"
@@ -159,13 +159,18 @@ dependencies = [
 [[package]]
 name = "ass-tracer"
 version = "0.1.0"
-source = "git+https://github.com/Xzpy909/ass-tracer?rev=a9de6989fd8b701b714aad13b139175db9db08bd#a9de6989fd8b701b714aad13b139175db9db08bd"
+source = "git+https://github.com/Xzpy909/ass-tracer?rev=240db218834b98167c25bd4a880589e32de34df4#240db218834b98167c25bd4a880589e32de34df4"
 
 [[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
+
+[[package]]
+name = "audio-tracer"
+version = "0.1.0"
+source = "git+https://github.com/Xzpy909/audio-tracer?rev=fa64bf8e673f4f36457a38dd309102fda8856a0b#fa64bf8e673f4f36457a38dd309102fda8856a0b"
 
 [[package]]
 name = "autocfg"
@@ -175,8 +180,8 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "av1-tracer"
-version = "0.1.0"
-source = "git+https://github.com/Xzpy909/av1-tracer?rev=49b6d7bf11709c926ad2217799d9d62c6a447368#49b6d7bf11709c926ad2217799d9d62c6a447368"
+version = "0.2.0"
+source = "git+https://github.com/Xzpy909/av1-tracer?rev=36ab6259912d7349a065dcd274423ecf218cba12#36ab6259912d7349a065dcd274423ecf218cba12"
 
 [[package]]
 name = "bit-set"
@@ -742,6 +747,11 @@ name = "fixedbitset"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
+name = "flac-tracer"
+version = "1.1.0"
+source = "git+https://github.com/Xzpy909/flac-tracer?rev=57d652bddcdabcd84a40c0dd93073558c8fa5c62#57d652bddcdabcd84a40c0dd93073558c8fa5c62"
 
 [[package]]
 name = "flate2"
@@ -1902,8 +1912,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opus-tracer"
-version = "0.1.0"
-source = "git+https://github.com/Xzpy909/opus-tracer?rev=920814727826dbfaabd9ae4691fa24973f37a05b#920814727826dbfaabd9ae4691fa24973f37a05b"
+version = "1.0.0"
+source = "git+https://github.com/Xzpy909/opus-tracer?rev=2821931e533a7759b1c6081a16c18c3fa158e56b#2821931e533a7759b1c6081a16c18c3fa158e56b"
 
 [[package]]
 name = "orbclient"
@@ -2168,13 +2178,13 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "r264-tracer"
-version = "0.1.0"
-source = "git+https://github.com/Xzpy909/r264-tracer?rev=363e7f31f5dcc33e59dc52460b3534dda1a03de4#363e7f31f5dcc33e59dc52460b3534dda1a03de4"
+version = "1.0.0"
+source = "git+https://github.com/Xzpy909/r264-tracer?rev=aab84a310c745be2b2ea09fba570d2810f054c95#aab84a310c745be2b2ea09fba570d2810f054c95"
 
 [[package]]
 name = "r265-tracer"
-version = "0.1.0"
-source = "git+https://github.com/Xzpy909/r265-tracer?rev=1c8e127a4c95f679faacb04462599464fc7b4256#1c8e127a4c95f679faacb04462599464fc7b4256"
+version = "1.0.0"
+source = "git+https://github.com/Xzpy909/r265-tracer?rev=c4e992fd21beb46c1d199245e62f8a3c53de2f22#c4e992fd21beb46c1d199245e62f8a3c53de2f22"
 
 [[package]]
 name = "range-alloc"
@@ -2741,12 +2751,14 @@ version = "0.1.0"
 dependencies = [
  "aac-tracer",
  "ass-tracer",
+ "audio-tracer",
  "av1-tracer",
  "bytemuck",
  "cpal",
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "flac-tracer",
  "fontdb",
  "mkv-tracer",
  "mp4-tracer",
@@ -2757,6 +2769,7 @@ dependencies = [
  "rfd",
  "subtitle-tracer",
  "ttf-parser",
+ "video-container-tracer",
  "video-tracer",
  "vpx-tracer",
  "wgpu",
@@ -2908,6 +2921,11 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "video-container-tracer"
+version = "1.0.0"
+source = "git+https://github.com/Xzpy909/video-container-tracer?rev=df0ff618b19a4a75360bef1eede6dcc328df1412#df0ff618b19a4a75360bef1eede6dcc328df1412"
 
 [[package]]
 name = "video-tracer"

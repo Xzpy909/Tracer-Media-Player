@@ -3,10 +3,12 @@
 mod audio;
 mod mix;
 mod older;
+mod other;
 mod profile;
 mod source;
 mod subtitle;
 mod video;
+mod wave;
 
 pub use audio::{AudioDecoder, Sound};
 pub use mix::{Mixer, Resampler, Speaker};
@@ -19,6 +21,15 @@ pub use video::{Picture, Plane, Samples, VideoDecoder};
 use std::any::Any;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+/// How the names of files end that the player opens. Some usual ones for other
+/// things, such as `.dat`, are left out.
+pub const EXTENSIONS: &[&str] = &[
+    "mkv", "webm", "mka", "mp4", "m4v", "mov", "m4a", "f4v", "ts", "m2ts", "mts", "mpg", "mpeg",
+    "vob", "vro", "m2v", "m1v", "avi", "divx", "flv", "wmv", "wma", "asf", "rm", "rmvb", "ogv",
+    "ogg", "ogm", "dv", "gxf", "lxf", "mxf", "wtv", "dvr-ms", "pva", "ty", "tmf", "tivo", "nut",
+    "y4m", "bik", "smk", "fli", "flc", "pmf", "usm", "nsv", "viv",
+];
 
 /// One of the tracks in a file.
 #[derive(Debug, Clone)]
@@ -41,6 +52,8 @@ pub struct Stream {
     /// Which captions can be inside of the pictures. Nothing tells whether
     /// there are any.
     pub captions: Option<subtitle_tracer::Format>,
+    /// Whether NAL units come after start codes, and not after their length.
+    pub has_start_codes: bool,
     /// Why the container reader cannot give the packets of this stream.
     pub blocked: Option<String>,
 }
@@ -97,6 +110,21 @@ pub enum Codec {
     Opus,
     Flac,
     Mp3,
+    Mp1,
+    Mp2,
+    /// AC-3 and E-AC-3.
+    Ac3,
+    Dts,
+    TrueHd,
+    Alac,
+    Vorbis,
+    WavPack,
+    /// All kinds of WMA. The configuration is a `WAVEFORMATEX`.
+    Wma,
+    /// The configuration is a `WAVEFORMATEX`, or there is none for that of Apple.
+    Adpcm,
+    ALaw,
+    MuLaw,
     Ass,
     /// Any other subtitles that `subtitle-tracer` reads.
     Subtitle(subtitle_tracer::Format),
@@ -118,9 +146,22 @@ impl Codec {
             Codec::Opus => "opus-tracer",
             Codec::Flac => "flac-tracer",
             Codec::Mp3 => "mp3-tracer",
+            Codec::Mp1
+            | Codec::Mp2
+            | Codec::Ac3
+            | Codec::Dts
+            | Codec::TrueHd
+            | Codec::Alac
+            | Codec::Vorbis
+            | Codec::WavPack
+            | Codec::Wma
+            | Codec::Adpcm
+            | Codec::ALaw
+            | Codec::MuLaw
+            | Codec::Pcm(_) => "audio-tracer",
             Codec::Ass => "ass-tracer",
             Codec::Subtitle(_) => "subtitle-tracer",
-            Codec::Pcm(_) | Codec::Other => return None,
+            Codec::Other => return None,
         })
     }
 }
@@ -236,6 +277,8 @@ pub struct Packet {
     pub is_key: bool,
     /// The time during which to present it. Empty if it only has to be decoded.
     pub shown: Range<i64>,
+    /// How much of the start of the sound is not meant to be heard.
+    pub trim_start: i64,
     /// How much of the end of the sound is not meant to be heard.
     pub trim_end: i64,
     /// More data that the container keeps apart, which WebVTT uses.
@@ -298,10 +341,9 @@ pub fn obstacle(stream: &Stream) -> Option<Trouble> {
         return Some(Trouble::new(TroubleKind::Unsupported, why));
     }
     match (stream.kind, stream.codec) {
-        (_, Codec::Flac) => no_tracer("flac-tracer reads whole .flac files only, not packets"),
         (_, Codec::Mp3) => no_tracer("mp3-tracer reads whole .mp3 files only, not packets"),
         (StreamKind::Video | StreamKind::Audio, Codec::Other | Codec::Ass) => {
-            no_tracer("there is no tracer for this codec")
+            no_tracer("the player has no tracer for this codec yet")
         }
         (StreamKind::Subtitle, codec) if !matches!(codec, Codec::Ass | Codec::Subtitle(_)) => {
             no_tracer("there is no tracer for these subtitles")

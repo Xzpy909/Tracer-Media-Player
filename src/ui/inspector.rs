@@ -579,7 +579,7 @@ fn show_now(ui: &mut Ui, player: &Player, facts: &Facts) {
         head(["Track", "Format", "Tracer", "Load"], 3),
         [
             cell("File", PLAIN).mark(Color32::from_gray(0x8c)),
-            cell(container_name(player.container()), PLAIN),
+            cell(player.format(), PLAIN),
             tracer_cell(Some(player.container())),
             load_cell(Step::Read, true),
         ],
@@ -1118,13 +1118,6 @@ fn sound_name(channels: usize, rate: usize) -> String {
         channels => format!("{channels} channels"),
     };
     format!("{rate} Hz, {channels}")
-}
-
-fn container_name(tracer: &str) -> &'static str {
-    match tracer {
-        "mkv-tracer" => "MKV",
-        _ => "MP4",
-    }
 }
 
 fn format_name(stream: &Stream) -> String {

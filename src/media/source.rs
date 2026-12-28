@@ -1,4 +1,5 @@
-//! Reads packets from files, with `mkv-tracer` and `mp4-tracer`.
+//! Reads packets from files, with `mkv-tracer`, `mp4-tracer` and
+//! `video-container-tracer`.
 
 use std::fmt;
 use std::fs::File;
@@ -13,6 +14,8 @@ use mp4_tracer::{Codec as Mp4Codec, FourCc, TrackKind as Mp4Kind};
 use subtitle_tracer::Format;
 
 use super::older::{Header, codec_in_mp4, config_in_mp4, older_name};
+use super::other;
+use super::wave::wave_codec;
 use super::{
     ALWAYS, AudioFormat, Codec, Coding, Color, Packet, PcmFormat, Stream, StreamKind, VideoFormat,
 };
@@ -29,6 +32,7 @@ pub struct Source {
 enum Reader {
     Mkv(Box<MkvFile<Input>>),
     Mp4(Box<mp4_tracer::Reader<Input>>),
+    Other(video_container_tracer::Reader<Input>),
 }
 
 /// A file that stops being readable on demand, because looking for the next
@@ -117,20 +121,39 @@ impl Source {
     pub fn open_stoppable(path: &Path, is_stopped: Arc<AtomicBool>) -> Result<Source, SourceError> {
         let mut file = File::open(path)?;
         let mut start = Vec::new();
-        (&file).take(8).read_to_end(&mut start)?;
+        (&file).take(other::START).read_to_end(&mut start)?;
         file.seek(SeekFrom::Start(0))?;
+        let is_stopped_too = is_stopped.clone();
         let file = Input { file, is_stopped };
-        if mp4_tracer::is_mp4(&start) {
+        if mp4_tracer::is_mp4(&start[..start.len().min(8)]) {
             return Source::open_mp4(mp4_tracer::Reader::open(file)?);
         }
         if start.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
             return Ok(Source::open_mkv(MkvFile::open(file)?));
         }
+        if video_container_tracer::Format::detect(&start).is_some() {
+            let reader = video_container_tracer::Reader::open(file)?;
+            let streams = other::streams(&reader, || {
+                let file = File::open(path)?;
+                let is_stopped = is_stopped_too;
+                Ok(video_container_tracer::Reader::open(Input {
+                    file,
+                    is_stopped,
+                })?)
+            })?;
+            return Ok(Source {
+                streams,
+                selected: Vec::new(),
+                duration: reader.duration().filter(|&duration| duration > 0),
+                title: None,
+                reader: Reader::Other(reader),
+            });
+        }
         let what = match &start[..] {
             [b'f', b'L', b'a', b'C', ..] | [b'I', b'D', b'3', ..] => {
                 "Sound files without a container cannot be opened yet"
             }
-            _ => "This is not an MKV, WebM, MP4 or MOV file",
+            _ => "This is not a video file that the tracers know",
         };
         Err(SourceError {
             tracer: None,
@@ -172,6 +195,16 @@ impl Source {
         match self.reader {
             Reader::Mkv(_) => "mkv-tracer",
             Reader::Mp4(_) => "mp4-tracer",
+            Reader::Other(_) => "video-container-tracer",
+        }
+    }
+
+    /// The kind of file, for people to read.
+    pub fn format(&self) -> &'static str {
+        match &self.reader {
+            Reader::Mkv(_) => "MKV",
+            Reader::Mp4(_) => "MP4",
+            Reader::Other(reader) => other::format_name(reader.format()),
         }
     }
 
@@ -217,6 +250,7 @@ impl Source {
                 file.select_tracks(|track| numbers.contains(&track.number));
             }
             Reader::Mp4(file) => file.select(streams),
+            Reader::Other(file) => file.select(streams),
         }
     }
 
@@ -248,6 +282,7 @@ impl Source {
                 file.seek(number, time.saturating_sub(pre_roll).max(0))?;
             }
             Reader::Mp4(file) => file.seek(Duration::from_nanos(time.unsigned_abs())),
+            Reader::Other(file) => file.seek(time)?,
         }
         Ok(())
     }
@@ -271,6 +306,7 @@ impl Source {
                     duration: frame.duration(),
                     is_key: frame.is_key(),
                     shown: if frame.is_invisible() { 0..0 } else { ALWAYS },
+                    trim_start: 0,
                     trim_end: frame.discard_padding().max(0),
                     addition: frame
                         .additions()
@@ -294,11 +330,13 @@ impl Source {
                     duration: Some(track.nanoseconds(packet.sample.duration.into())),
                     is_key: packet.sample.is_key,
                     shown: shown.unwrap_or(0..0),
+                    trim_start: 0,
                     trim_end: 0,
                     addition: None,
                     data: packet.data,
                 }))
             }
+            Reader::Other(file) => Ok(file.next_packet()?.map(other::packet)),
         }
     }
 }
@@ -345,7 +383,7 @@ pub(crate) fn subtitle_name(format: Format) -> &'static str {
     }
 }
 
-fn known_language(language: &str) -> Option<String> {
+pub(super) fn known_language(language: &str) -> Option<String> {
     (!language.is_empty() && language != "und").then(|| language.to_owned())
 }
 
@@ -374,6 +412,10 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
     let older = video_tracer::Codec::from_matroska(&track.codec_id)
         .or_else(|| video_tracer::Codec::from_fourcc(fourcc?));
     let unknown = fourcc.map(|fourcc| FourCc(fourcc).to_string());
+    let mut config = match &header {
+        Some(header) => header.config.clone(),
+        None => track.codec_private.clone(),
+    };
     let (codec, name) = match track.codec_id.as_str() {
         "V_MPEG4/ISO/AVC" => (Codec::H264, "H.264"),
         "V_MPEGH/ISO/HEVC" => (Codec::Hevc, "HEVC"),
@@ -388,11 +430,24 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         "A_PCM/INT/LIT" => (pcm(false, false), "PCM"),
         "A_PCM/INT/BIG" => (pcm(false, true), "PCM"),
         "A_PCM/FLOAT/IEEE" => (pcm(true, false), "PCM"),
-        "A_EAC3" => (Codec::Other, "E-AC-3"),
-        id if id.starts_with("A_AC3") => (Codec::Other, "AC-3"),
-        id if id.starts_with("A_DTS") => (Codec::Other, "DTS"),
-        "A_TRUEHD" => (Codec::Other, "TrueHD"),
-        "A_VORBIS" => (Codec::Other, "Vorbis"),
+        "A_MPEG/L1" => (Codec::Mp1, "MP1"),
+        "A_MPEG/L2" => (Codec::Mp2, "MP2"),
+        "A_EAC3" => (Codec::Ac3, "E-AC-3"),
+        id if id.starts_with("A_AC3") => (Codec::Ac3, "AC-3"),
+        id if id.starts_with("A_DTS") => (Codec::Dts, "DTS"),
+        "A_TRUEHD" => (Codec::TrueHd, "TrueHD"),
+        "A_MLP" => (Codec::TrueHd, "MLP"),
+        "A_VORBIS" => (Codec::Vorbis, "Vorbis"),
+        "A_ALAC" => (Codec::Alac, "ALAC"),
+        "A_WAVPACK4" => (Codec::WavPack, "WavPack"),
+        "A_TTA1" => (Codec::Other, "TTA"),
+        "A_MS/ACM" => match config.as_deref().and_then(wave_codec) {
+            Some((codec, name, wave_config)) => {
+                config = wave_config;
+                (codec, name)
+            }
+            None => (Codec::Other, "A_MS/ACM"),
+        },
         "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA" => (Codec::Ass, "ASS"),
         id => match (subtitles, older) {
             (Some(format), _) => (Codec::Subtitle(format), subtitle_name(format)),
@@ -405,10 +460,7 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         kind,
         codec,
         codec_name: name.to_owned(),
-        config: match &header {
-            Some(header) => header.config.clone(),
-            None => track.codec_private.clone(),
-        },
+        config,
         language: known_language(&track.language),
         title: track.name.clone(),
         is_default: track.is_default && track.is_enabled,
@@ -422,6 +474,7 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
             sample_rate: audio.sample_rate as u32,
             channels: audio.channels as u32,
         }),
+        has_start_codes: false,
         blocked: track
             .unsupported
             .map(|why| format!("mkv-tracer cannot read this track: {why}")),
@@ -522,11 +575,15 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
             None => (Codec::Other, "PCM"),
         },
         Some(Mp4Codec::Mpeg1Video) => (Codec::Older(video_tracer::Codec::Mpeg2), "MPEG-1 video"),
-        Some(Mp4Codec::Ac3) => (Codec::Other, "AC-3"),
-        Some(Mp4Codec::Eac3) => (Codec::Other, "E-AC-3"),
-        Some(Mp4Codec::Dts) => (Codec::Other, "DTS"),
-        Some(Mp4Codec::Alac) => (Codec::Other, "ALAC"),
-        Some(Mp4Codec::Vorbis) => (Codec::Other, "Vorbis"),
+        Some(Mp4Codec::Ac3) => (Codec::Ac3, "AC-3"),
+        Some(Mp4Codec::Eac3) => (Codec::Ac3, "E-AC-3"),
+        Some(Mp4Codec::Dts) => (Codec::Dts, "DTS"),
+        Some(Mp4Codec::Alac) => (Codec::Alac, "ALAC"),
+        Some(Mp4Codec::Vorbis) => (Codec::Vorbis, "Vorbis"),
+        Some(Mp4Codec::ALaw) => (Codec::ALaw, "A-law"),
+        Some(Mp4Codec::MuLaw) => (Codec::MuLaw, "µ-law"),
+        _ if format == "ima4" => (Codec::Adpcm, "ADPCM"),
+        _ if format == "mlpa" => (Codec::TrueHd, "TrueHD"),
         _ => match (subtitles, older) {
             (Some(format), _) => (Codec::Subtitle(format), subtitle_name(format)),
             (_, Some(codec)) => (Codec::Older(codec), older_name(codec, fourcc)),
@@ -578,6 +635,7 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
             sample_rate: audio.sample_rate,
             channels: audio.channels,
         }),
+        has_start_codes: false,
         blocked: several
             .then(|| "the coding changes inside the track, which the player cannot follow".into()),
     }
