@@ -11,11 +11,12 @@ use egui::{
 
 use super::compare::{Comparison, Look};
 use super::folder::FolderCheck;
+use super::frame;
 use crate::gaps::Gap;
 use crate::media::{Stream, StreamKind, obstacle};
 use crate::player::Player;
 
-const PILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 107);
+pub(super) const PILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 107);
 pub(super) const HOVER: Color32 = Color32::from_rgba_premultiplied(28, 28, 28, 28);
 pub(super) const CREAM: Color32 = Color32::from_rgb(0xff, 0xf1, 0xcf);
 pub(super) const FAINT: Color32 = Color32::from_rgb(0xb8, 0xae, 0xa4);
@@ -36,6 +37,8 @@ const HEIGHT: f32 = 48.0;
 const VOLUME_SLIDER: f32 = 72.0;
 /// How long the playhead tells how far the keyboard has jumped.
 const SKIP_SHOWN: Duration = Duration::from_millis(900);
+/// How long the sign for play or pause in the middle takes to fade.
+const FLASH_SHOWN: Duration = Duration::from_millis(500);
 /// Distance from the edge of the window.
 pub(super) const EDGE: f32 = 12.0;
 
@@ -48,6 +51,13 @@ pub enum Action {
     Volume(f32),
     ToggleMute,
     ToggleFullscreen,
+    Minimize,
+    ToggleMaximize,
+    CloseWindow,
+    /// Lets the window follow the mouse.
+    MoveWindow,
+    /// Shows the menu of the window at a place in it.
+    WindowMenu(Pos2),
     TogglePanel,
     Audio(usize),
     OpenFile,
@@ -76,6 +86,7 @@ pub struct View<'a> {
     pub volume: f32,
     pub is_muted: bool,
     pub is_fullscreen: bool,
+    pub is_maximized: bool,
     pub is_panel_open: bool,
     /// From 0 for hidden to 1.
     pub opacity: f32,
@@ -106,6 +117,10 @@ pub struct Controls {
     /// The last time that dragging has jumped to.
     reached: Option<i64>,
     skip: Option<Skip>,
+    /// Whether it plays since the last change, and when that was.
+    flash: Option<(bool, Instant)>,
+    /// When the video was clicked, while that may become a double click.
+    click: Option<f64>,
     is_volume_open: bool,
     is_volume_dragged: bool,
     is_audio_menu_open: bool,
@@ -135,6 +150,11 @@ impl Controls {
         });
     }
 
+    /// Shows in the middle that it plays from now on, or pauses.
+    pub fn flash(&mut self, is_playing: bool) {
+        self.flash = Some((is_playing, Instant::now()));
+    }
+
     /// Draws everything, and returns what was asked for.
     pub fn show(
         &mut self,
@@ -146,11 +166,15 @@ impl Controls {
         let mut actions = Vec::new();
         let window = ui.max_rect();
         if let Some(folder) = folder {
+            frame::move_area(ui, window, view, &mut actions);
             folder.show(ui, window, &mut actions);
+            frame::buttons(ui, window, view, false, &mut actions);
             return actions;
         }
         let Some(player) = player else {
+            frame::move_area(ui, window, view, &mut actions);
             start_screen(ui, window, view, &mut actions);
+            frame::buttons(ui, window, view, false, &mut actions);
             return actions;
         };
         let background = ui.interact(window, Id::unique("video"), Sense::click_and_drag());
@@ -162,17 +186,8 @@ impl Controls {
             let split = (pointer.x - window.left()) / window.width();
             actions.push(Action::Split(split.clamp(0.0, 1.0)));
         }
-        if background.double_clicked() {
-            // The first of the two clicks already changed this.
-            actions.push(Action::TogglePlay);
-            actions.push(Action::ToggleFullscreen);
-        } else if background.clicked() {
-            if self.is_audio_menu_open {
-                self.is_audio_menu_open = false;
-            } else {
-                actions.push(Action::TogglePlay);
-            }
-        }
+        self.click_video(ui, &background, &mut actions);
+        frame::move_area(ui, window, view, &mut actions);
         if let Some(gap) = player.missing_video() {
             gap_screen(ui, window, player, &gap, &mut actions);
         } else if player
@@ -196,17 +211,77 @@ impl Controls {
         }
         if view.is_panel_open {
             let top = if view.comparison.is_some() {
-                164.0
+                frame::BELOW + 120.0
             } else {
-                48.0
+                frame::BELOW
             };
             panel(ui, window, top, player, &mut actions);
+        }
+        if player.missing_video().is_none() {
+            self.draw_flash(ui, window.center());
         }
         if view.opacity > 0.0 {
             ui.multiply_opacity(view.opacity);
             self.bar(ui, window, player, view, &mut actions);
         }
         actions
+    }
+
+    /// One click plays or pauses, and two switch full screen. One click has to
+    /// wait until it is clear that there is no second one.
+    fn click_video(&mut self, ui: &Ui, video: &egui::Response, actions: &mut Vec<Action>) {
+        let now = ui.input(|input| input.time);
+        if video.double_clicked() {
+            self.click = None;
+            actions.push(Action::ToggleFullscreen);
+        } else if video.clicked() && !video.triple_clicked() {
+            if self.is_audio_menu_open {
+                self.is_audio_menu_open = false;
+            } else {
+                self.click = Some(now);
+            }
+        }
+        let Some(click) = self.click else { return };
+        let delay = ui
+            .ctx()
+            .options(|options| options.input_options.max_double_click_delay);
+        let left = click + delay - now;
+        if left > 0.0 {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(left));
+        } else {
+            self.click = None;
+            actions.push(Action::TogglePlay);
+        }
+    }
+
+    /// A round sign that grows and fades after playing or pausing.
+    fn draw_flash(&mut self, ui: &Ui, center: Pos2) {
+        let Some((is_playing, start)) = self.flash else {
+            return;
+        };
+        let part = start.elapsed().as_secs_f32() / FLASH_SHOWN.as_secs_f32();
+        if part >= 1.0 {
+            self.flash = None;
+            return;
+        }
+        ui.ctx().request_repaint();
+        let mut painter = ui.painter().clone();
+        // It stays clear at first, and then fades.
+        painter.multiply_opacity(1.0 - egui::emath::easing::quadratic_in(part));
+        let radius = egui::lerp(36.0..=52.0, egui::emath::easing::cubic_out(part));
+        painter.circle_filled(center, radius, Color32::from_black_alpha(150));
+        if is_playing {
+            let points = rounded_triangle(center + vec2(radius * 0.08, 0.0), radius);
+            let shape = egui::Shape::convex_polygon(points, Color32::WHITE, Stroke::NONE);
+            painter.add(shape);
+        } else {
+            for side in [-1.0, 1.0] {
+                let bar = center + vec2(side * radius * 0.27, 0.0);
+                let bar = Rect::from_center_size(bar, vec2(0.28, 1.04) * radius);
+                painter.rect_filled(bar, radius * 0.07, Color32::WHITE);
+            }
+        }
     }
 
     fn bar(
@@ -219,9 +294,14 @@ impl Controls {
     ) {
         shade(ui, window);
         let name = window.min + vec2(EDGE + 8.0, EDGE + 10.0);
-        let mut width = window.width() - 2.0 * EDGE - 16.0;
+        let mut right = window.right() - EDGE;
+        if !view.is_fullscreen {
+            right = window.right() - frame::BUTTONS - 8.0;
+            frame::buttons(ui, window, view, true, actions);
+        }
+        let mut width = right - name.x - 8.0;
         if view.has_folder {
-            let place = pos2(window.right() - EDGE - 150.0, window.top() + EDGE - 6.0);
+            let place = pos2(right - 150.0, window.top() + EDGE - 2.0);
             width -= 160.0;
             if word_button(ui, place, "Back to folder", false).1 {
                 actions.push(Action::ShowFolder);
@@ -729,6 +809,25 @@ fn draw_play(ui: &Ui, center: Pos2) {
     ui.painter().add(shape);
 }
 
+/// A sign for play with round corners, for a circle of this radius.
+fn rounded_triangle(center: Pos2, radius: f32) -> Vec<Pos2> {
+    let round = 0.08 * radius;
+    let corners = [vec2(-0.34, -0.46), vec2(0.46, 0.0), vec2(-0.34, 0.46)];
+    // The directions between which the outline turns at each corner.
+    let slope = (0.8f32 / 0.46).atan();
+    let half = std::f32::consts::FRAC_PI_2;
+    let turns = [(-2.0 * half, -slope), (-slope, slope), (slope, 2.0 * half)];
+    let steps = 6;
+    let mut points = Vec::new();
+    for (corner, (from, to)) in corners.into_iter().zip(turns) {
+        for step in 0..=steps {
+            let angle = egui::lerp(from..=to, step as f32 / steps as f32);
+            points.push(center + corner * radius + round * Vec2::angled(angle));
+        }
+    }
+    points
+}
+
 fn draw_pause(ui: &Ui, center: Pos2) {
     for x in [-5.0, 5.0] {
         let bar = Rect::from_center_size(center + vec2(x, 0.0), vec2(5.0, 18.0));
@@ -1133,6 +1232,7 @@ mod tests {
                 volume: 0.5,
                 is_muted: false,
                 is_fullscreen: false,
+                is_maximized: false,
                 is_panel_open: false,
                 opacity: 1.0,
                 error: None,
@@ -1165,6 +1265,56 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }])
         }
+    }
+
+    /// Clicks the video a few times, and returns what was asked for in between
+    /// and after each step of 50 ms.
+    fn click_video(clicks: &[usize]) -> Vec<(usize, Action)> {
+        let context = egui::Context::default();
+        let mut controls = Controls::default();
+        let mut found = Vec::new();
+        let pos = pos2(400.0, 200.0);
+        for frame in 0..40 {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if clicks.contains(&frame) {
+                events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+                time: Some(1.0 + frame as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let _ = context.run_ui(input, |ui| {
+                let sense = Sense::click_and_drag();
+                let video = ui.interact(ui.max_rect(), Id::unique("video"), sense);
+                controls.click_video(ui, &video, &mut actions);
+            });
+            found.extend(actions.into_iter().map(|action| (frame, action)));
+        }
+        found
+    }
+
+    #[test]
+    fn one_click_pauses_and_two_do_not() {
+        let once = click_video(&[5]);
+        assert!(
+            matches!(once[..], [(11 | 12, Action::TogglePlay)]),
+            "{once:?}"
+        );
+        assert_eq!(click_video(&[5, 9]), [(9, Action::ToggleFullscreen)]);
+        // Slow clicks are single ones.
+        let slow = click_video(&[5, 20]);
+        assert_eq!(slow.len(), 2);
+        assert!(slow.iter().all(|(_, action)| *action == Action::TogglePlay));
+        // A third one belongs to the first two.
+        assert_eq!(click_video(&[5, 8, 11]), [(8, Action::ToggleFullscreen)]);
     }
 
     const FULL: f32 = HEIGHT + VOLUME_SLIDER;
