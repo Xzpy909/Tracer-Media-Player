@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceId, ElementState, KeyEvent, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -95,6 +95,8 @@ struct Open {
     modifiers: ModifiersState,
     /// When the mouse was last used.
     active: Instant,
+    /// Where it was then.
+    cursor: Option<PhysicalPosition<f64>>,
     /// When to draw again.
     next_draw: Option<Instant>,
     is_cursor_shown: bool,
@@ -281,6 +283,7 @@ impl Open {
             is_panel_open: false,
             modifiers: ModifiersState::empty(),
             active: Instant::now(),
+            cursor: None,
             next_draw: None,
             is_cursor_shown: true,
             edge: None,
@@ -489,10 +492,21 @@ impl Open {
                 // The controls need no keys, and would take them away.
                 return;
             }
-            WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } => {
+            WindowEvent::CursorMoved { position, .. } => {
+                // Windows also sends this when the mouse stays where it is.
+                if self.cursor != Some(*position) {
+                    self.cursor = Some(*position);
+                    self.active = Instant::now();
+                }
+            }
+            // Clicks keep the controls, but only moving brings them back.
+            WindowEvent::MouseInput { .. } if self.opacity() > 0.0 => {
                 self.active = Instant::now();
             }
-            WindowEvent::CursorLeft { .. } => self.active = Instant::now() - CONTROLS_STAY,
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                self.active = Instant::now() - CONTROLS_STAY;
+            }
             _ => {}
         }
         if self.handle_edge(&event) {
@@ -617,7 +631,6 @@ impl Open {
             }
             _ => return,
         }
-        self.active = Instant::now();
         self.window.request_redraw();
     }
 
@@ -790,8 +803,7 @@ impl Open {
 
     /// How visible the controls are, from 0 to 1.
     fn opacity(&self) -> f32 {
-        let is_playing = self.player.as_ref().is_some_and(Player::is_playing);
-        if !is_playing || self.controls.is_busy() {
+        if self.player.is_none() || self.is_folder_shown || self.controls.is_busy() {
             return 1.0;
         }
         let over = self.active.elapsed().saturating_sub(CONTROLS_STAY);
@@ -864,9 +876,11 @@ impl Open {
                 let left = (time - player.position()).max(0);
                 sooner(Duration::from_nanos(left.unsigned_abs()));
             }
-            if opacity > 0.0 && opacity < 1.0 {
-                sooner(Duration::from_millis(16));
-            }
+        }
+        if self.player.is_some() && opacity > 0.0 {
+            // The controls start to fade, or go on with it.
+            let left = CONTROLS_STAY.saturating_sub(self.active.elapsed());
+            sooner(left.max(Duration::from_millis(16)));
         }
         self.next_draw = next;
     }
