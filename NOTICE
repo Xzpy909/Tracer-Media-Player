@@ -1,0 +1,37 @@
+Tracer Player
+Copyright 2026 xzpy
+https://github.com/Xzpy909/Tracer-Player
+
+The program contains the work of others, listed here. Each keeps its own license.
+
+Fonts
+- Roboto, Copyright 2011 The Roboto Project Authors, and Roboto Mono, Copyright 2015 The Roboto Mono
+  Project Authors, under the SIL Open Font License 1.1 in src/ui/fonts/OFL.txt.
+  https://github.com/googlefonts/roboto-classic
+  https://github.com/googlefonts/robotomono
+- The fonts that come with egui, for characters that Roboto lacks: Ubuntu Light (Ubuntu Font Licence
+  1.0), Noto Emoji (SIL Open Font License 1.1), Hack (MIT and Bitstream Vera licenses) and
+  emoji-icon-font (MIT license). Their licenses are in the crate epaint_default_fonts.
+  https://github.com/emilk/egui
+
+Tracers
+All of them are from https://github.com/Xzpy909, under the MIT license or the Apache License 2.0.
+Some contain parts from elsewhere, whose notices and licenses are in the repository of the tracer:
+- aac-tracer: tables from the AAC decoder by PacketVideo, Copyright 1998-2009 PacketVideo, and from
+  libxaac, Copyright 2018 The Android Open Source Project, originally developed by Ittiam Systems.
+  Both are under the Apache License 2.0.
+- ass-tracer: tables made from the Unicode Character Database, Copyright 1991-2024 Unicode, Inc.,
+  under the Unicode License V3.
+- audio-tracer: tables from OxideAV (MIT license), and parts from or based on truehd, oamd,
+  SpatialAudioBridge and OpenJOC (Apache License 2.0). See the NOTICE of audio-tracer.
+- av1-tracer: tables from the AV1 Bitstream & Decoding Process Specification, Copyright 2018, The
+  Alliance for Open Media.
+- opus-tracer: tables and algorithms from libopus, Copyright 2001-2023 Xiph.Org, Skype Limited and
+  others, under the 3-clause BSD license. See LICENSE-LIBOPUS of opus-tracer.
+- video-tracer: values of the tables for VC-3 (DNxHD) from FFmpeg.
+- vpx-tracer: values of tables from libvpx, Copyright 2010, The WebM Project authors, under the
+  3-clause BSD license. See LICENSE-LIBVPX of vpx-tracer.
+
+Libraries
+The window, the drawing and the sound use egui, wgpu, winit, cpal, rfd, fontdb, ttf-parser and other
+Rust crates. Cargo.lock lists all of them with their versions, and each one has its license with it.
