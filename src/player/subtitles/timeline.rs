@@ -15,8 +15,6 @@ pub struct Timeline {
     pub epoch: u64,
     /// Text, with its styles.
     pub script: Script,
-    /// Whether the styles are those of the file.
-    pub is_styled: bool,
     /// Fonts that come with the subtitles.
     pub fonts: Vec<Vec<u8>>,
     /// The language, which decides between fonts.
@@ -60,7 +58,6 @@ impl Timeline {
     pub fn start_text(&mut self, size: (u32, u32)) {
         let writer = AssWriter::new(size.0, size.1);
         self.start_script(Script::parse(writer.header().as_bytes()));
-        self.is_styled = false;
         self.writer = Some(writer);
     }
 
@@ -70,7 +67,6 @@ impl Timeline {
             epoch: self.epoch + 1,
             fonts: script.fonts.iter().map(|font| font.data.clone()).collect(),
             script,
-            is_styled: true,
             ..Timeline::default()
         };
     }

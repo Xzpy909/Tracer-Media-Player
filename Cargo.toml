@@ -17,7 +17,7 @@ path = "src/main.rs"
 # The tracers, each pinned to a commit of its main branch. To try a local
 # version, use a [patch] section as described in README.md.
 aac-tracer = { git = "https://github.com/Xzpy909/aac-tracer", rev = "32f4e92269d6d1571befc2e7fd58477233e0b0a4" }
-ass-tracer = { git = "https://github.com/Xzpy909/ass-tracer", rev = "2203c1961d6c8340bdc7ba3efaf18b78bd0b7633" }
+ass-tracer = { git = "https://github.com/Xzpy909/ass-tracer", rev = "17619462adad8061d2ec0a1e3bb4cfaa98df205b" }
 av1-tracer = { git = "https://github.com/Xzpy909/av1-tracer", rev = "49b6d7bf11709c926ad2217799d9d62c6a447368" }
 mkv-tracer = { git = "https://github.com/Xzpy909/mkv-tracer", rev = "dc3b572aa33fb054fd92ffa1dc716fe424d0984a" }
 mp4-tracer = { git = "https://github.com/Xzpy909/mp4-tracer", rev = "e14a551d923b655a729a1fd358b0a8e2d808cac3" }
