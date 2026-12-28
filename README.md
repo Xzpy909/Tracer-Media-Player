@@ -73,7 +73,7 @@ window can be moved by dragging any empty part of it or the picture.
 | C | Subtitles |
 | F, double click | Full screen, without pausing |
 | Q | Quit |
-| Ctrl+I | Which tracer does what, how long pictures take, and the gaps |
+| Ctrl+I | Inspector: which tracer does what, how long each step takes, what the file and the tracer say about the tracks, and the gaps |
 | Ctrl+D | Compare with FFmpeg |
 | N, P | Next or previous difference, while comparing |
 | D | Show where the pictures differ, or both of them |
@@ -105,5 +105,6 @@ draws with `wgpu` and `egui`. `src/check.rs`, `src/folder.rs` and
 `src/compare.rs` look for gaps, without needing the window. The sound card sets the clock. Pictures go to the
 graphics card with all their bits, and a shader turns them into RGB.
 
-The font is [Roboto](https://github.com/googlefonts/roboto-classic), under the
-SIL Open Font License in `src/ui/fonts/OFL.txt`. It is built into the program.
+The fonts are [Roboto](https://github.com/googlefonts/roboto-classic) and
+[Roboto Mono](https://github.com/googlefonts/robotomono), under the SIL Open Font
+License in `src/ui/fonts/OFL.txt`. They are built into the program.

@@ -17,7 +17,7 @@ use super::folder::FolderCheck;
 use super::frame::edge_at;
 use super::video::{VideoRenderer, fit, shape_of};
 use crate::media::StreamKind;
-use crate::player::{Player, SubtitleView, is_subtitle_name};
+use crate::player::{Player, Step, SubtitleView, is_subtitle_name};
 
 const SECOND: i64 = 1_000_000_000;
 /// How long the controls stay after the last movement of the mouse.
@@ -82,6 +82,7 @@ struct Open {
     folder: Option<FolderCheck>,
     is_folder_shown: bool,
     path: PathBuf,
+    file_size: Option<u64>,
     controls: Controls,
     window: Arc<Window>,
     proxy: EventLoopProxy<Message>,
@@ -277,6 +278,7 @@ impl Open {
             folder: None,
             is_folder_shown: false,
             path: PathBuf::new(),
+            file_size: None,
             controls: Controls::default(),
             window,
             proxy,
@@ -332,7 +334,8 @@ impl Open {
         self.other.clear();
         self.subtitles.clear();
         self.subtitle_version = None;
-        self.controls = Controls::default();
+        self.controls.start_again();
+        self.file_size = std::fs::metadata(path).ok().map(|data| data.len());
         self.error = None;
         self.name = path
             .file_name()
@@ -464,7 +467,9 @@ impl Open {
                 .map(|video| video.color);
             let color = color.unwrap_or(crate::media::Color::UNKNOWN);
             let Graphics { device, queue, .. } = &self.graphics;
+            let start = Instant::now();
             self.video.set_picture(device, queue, &shown.picture, color);
+            player.add_time(Step::Upload, start.elapsed());
         }
     }
 
@@ -913,6 +918,7 @@ impl Open {
     fn draw(&mut self, events: &ActiveEventLoop) {
         self.advance();
         self.advance_comparison();
+        let start = Instant::now();
         if self.volume > 0.0 && !self.controls.is_volume_dragged() {
             self.last_volume = self.volume;
         }
@@ -930,6 +936,9 @@ impl Open {
             error: self.error.as_deref(),
             comparison: self.comparison.as_ref(),
             has_folder: self.folder.is_some(),
+            area,
+            refresh_rate: self.refresh_rate(),
+            file_size: self.file_size,
         };
         let mut actions = Vec::new();
         let output = self.egui.egui_ctx().clone().run_ui(input, |ui| {
@@ -956,11 +965,25 @@ impl Open {
             .egui
             .egui_ctx()
             .tessellate(output.shapes, output.pixels_per_point);
-        self.paint(&jobs, output.textures_delta, output.pixels_per_point);
+        let waited = self.paint(&jobs, output.textures_delta, output.pixels_per_point);
+        if let Some(player) = &self.player {
+            let time = start.elapsed().saturating_sub(waited);
+            player.add_time(Step::Window, time);
+        }
         self.plan_next_draw(opacity, repaint);
         for action in actions {
             self.act(action);
         }
+    }
+
+    /// How often the screen shows something new in a second. Only the panel
+    /// needs it.
+    fn refresh_rate(&self) -> Option<f64> {
+        if !self.is_panel_open {
+            return None;
+        }
+        let rate = self.window.current_monitor()?.refresh_rate_millihertz()?;
+        Some(f64::from(rate) / 1000.0)
     }
 
     /// Finds out when something will look different.
@@ -990,12 +1013,13 @@ impl Open {
         self.next_draw = next;
     }
 
+    /// Draws the window. Returns how long it had to wait for the screen.
     fn paint(
         &mut self,
         jobs: &[egui::ClippedPrimitive],
         textures: egui::TexturesDelta,
         pixels_per_point: f32,
-    ) {
+    ) -> Duration {
         let Graphics {
             surface,
             config,
@@ -1012,7 +1036,10 @@ impl Open {
             pixels_per_point,
         };
         use wgpu::CurrentSurfaceTexture::*;
-        let target = match surface.get_current_texture() {
+        let start = Instant::now();
+        let texture = surface.get_current_texture();
+        let mut waited = start.elapsed();
+        let target = match texture {
             Success(target) => Some(target),
             Suboptimal(target) => Some(target),
             Outdated | Lost => {
@@ -1074,11 +1101,14 @@ impl Open {
             buffers.push(encoder.finish());
             queue.submit(buffers);
             self.window.pre_present_notify();
+            let start = Instant::now();
             queue.present(target);
+            waited += start.elapsed();
         }
         for id in &textures.free {
             self.renderer.free_texture(id);
         }
+        waited
     }
 }
 
@@ -1096,7 +1126,7 @@ fn draw_subtitles(ui: &egui::Ui, area: [f32; 4], parts: &[(egui::TextureHandle, 
     }
 }
 
-/// Roboto, and the fonts of egui for what it lacks.
+/// Roboto and Roboto Mono, and the fonts of egui for what it lacks.
 fn built_in_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let data = egui::FontData::from_static(include_bytes!("fonts/Roboto.ttf"));
@@ -1106,6 +1136,13 @@ fn built_in_fonts() -> egui::FontDefinitions {
         .entry(egui::FontFamily::Proportional)
         .or_default()
         .insert(0, "Roboto".into());
+    let data = egui::FontData::from_static(include_bytes!("fonts/RobotoMono.ttf"));
+    fonts.font_data.insert("Roboto Mono".into(), Arc::new(data));
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .insert(0, "Roboto Mono".into());
     fonts
 }
 

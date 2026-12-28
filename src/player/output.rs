@@ -32,6 +32,8 @@ pub struct Queue {
     pub is_more_coming: bool,
     /// Counts the jumps, so that nothing from before the last one gets in.
     pub generation: u64,
+    /// How often playing had to wait because the sound came too late.
+    pub pauses: u64,
     pub volume: f32,
     /// The volume right now, which follows the other one without clicks.
     current_volume: f32,
@@ -52,6 +54,7 @@ impl Queue {
             is_waiting: true,
             is_more_coming: false,
             generation: 0,
+            pauses: 0,
             volume: 1.0,
             current_volume: 1.0,
             blocks: VecDeque::new(),
@@ -120,6 +123,7 @@ impl Queue {
                     // The decoder or the disk is too slow. Go on together later.
                     self.clock.stop(now);
                     self.is_waiting = true;
+                    self.pauses += 1;
                 }
                 break;
             };
@@ -406,5 +410,6 @@ mod tests {
         queue.clock.start(now);
         queue.fill(&mut [0.0; 50], Duration::ZERO, now);
         assert!(queue.is_waiting && !queue.clock.is_running());
+        assert_eq!(queue.pauses, 1);
     }
 }

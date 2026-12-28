@@ -3,11 +3,12 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ass_tracer::{Frame, Renderer, StyleOverrides};
 use subtitle_tracer::{Item, Picture};
 
-use super::super::Shared;
+use super::super::{Shared, Step};
 use super::fonts::Fonts;
 use super::timeline::{Pictures, Timeline};
 use super::{Overlay, OverlayPart, SubtitleId, SubtitleView};
@@ -33,7 +34,12 @@ pub fn draw(shared: &Shared) {
         let overlay = match (view, selected) {
             (Some(view), Some(_)) => {
                 let mut timeline = subtitles.timeline();
-                artist.draw(&mut timeline, view, &mut troubles)
+                let start = Instant::now();
+                let overlay = artist.draw(&mut timeline, view, &mut troubles);
+                drop(timeline);
+                let time = start.elapsed();
+                shared.lock().measures.add(Step::Subtitles, time);
+                overlay
             }
             _ => artist.clear(),
         };

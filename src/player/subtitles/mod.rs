@@ -41,6 +41,11 @@ pub struct SubtitleTrack {
     pub id: SubtitleId,
     /// What it is, for people to read.
     pub label: String,
+    /// The same without the format.
+    pub name: String,
+    pub format: String,
+    /// The tracer that reads it.
+    pub tracer: Option<&'static str>,
     /// Why it cannot be shown.
     pub obstacle: Option<String>,
     pub is_default: bool,
@@ -219,16 +224,26 @@ impl Shared {
         }
         let track = |stream: &Stream, id: SubtitleId| {
             let mut label = stream.describe();
+            let mut name = stream.name();
+            let mut format = stream.codec_name.clone();
+            let mut tracer = stream.codec.tracer();
             if let Some(channel) = id.channel {
-                let name = channel_name(channel);
-                label = match stream.kind {
-                    StreamKind::Video => format!("{name}, in the video"),
-                    _ => format!("{label}, {name}"),
+                let channel = channel_name(channel);
+                (label, name) = match stream.kind {
+                    StreamKind::Video => (format!("{channel}, in the video"), channel),
+                    _ => (format!("{label}, {channel}"), format!("{name}, {channel}")),
                 };
+                if stream.kind == StreamKind::Video {
+                    format = "in the video".into();
+                    tracer = Some("subtitle-tracer");
+                }
             }
             SubtitleTrack {
                 id,
                 label,
+                name,
+                format,
+                tracer,
                 obstacle: obstacle(stream).map(|trouble| trouble.what),
                 is_default: stream.is_default
                     && !stream.is_forced

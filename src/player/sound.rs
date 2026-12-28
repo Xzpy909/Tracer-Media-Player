@@ -1,11 +1,13 @@
 //! The thread that decodes the sound.
 
+use std::time::Instant;
+
 use super::output::Block;
-use super::{SECOND, Shared, State};
+use super::{SECOND, Shared, State, Step};
 use crate::media::{AudioDecoder, Mixer, Packet, Resampler, Sound, Stream, Trouble};
 
 /// How much sound to have ready, in nanoseconds.
-const SOUND_AHEAD: i64 = SECOND / 2;
+pub(super) const SOUND_AHEAD: i64 = SECOND / 2;
 /// Times in files are rounded. Packets this close still follow each other.
 const TOLERANCE: i64 = SECOND / 50;
 
@@ -129,7 +131,10 @@ impl Work<'_> {
         let Some(decoder) = &mut self.decoder else {
             return;
         };
-        let mut sound = match decoder.decode(&packet.data) {
+        let start = Instant::now();
+        let result = decoder.decode(&packet.data);
+        let spent = start.elapsed();
+        let mut sound = match result {
             Ok(sound) => sound,
             Err(trouble) => {
                 // What follows must not move to the place of this packet.
@@ -142,6 +147,10 @@ impl Work<'_> {
         }
         let rate = i64::from(sound.sample_rate.max(1));
         let nanos = |samples: usize| samples as i64 * SECOND / rate;
+        let length = nanos(sound.len());
+        let mut state = self.shared.lock();
+        state.measures.add_for(Step::Sound, spent, length);
+        drop(state);
         let follows = |&time: &i64| packet.time.is_none_or(|t| (t - time).abs() < TOLERANCE);
         let continued = self.time.filter(follows);
         let Some(start) = continued.or(packet.time) else {
