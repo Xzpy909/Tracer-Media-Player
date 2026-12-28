@@ -4,10 +4,13 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use mkv_tracer::{MkvFile, TrackKind as MkvKind};
 use mp4_tracer::{Codec as Mp4Codec, FourCc, TrackKind as Mp4Kind};
+use subtitle_tracer::Format;
 
 use super::{
     ALWAYS, AudioFormat, Codec, Color, Packet, PcmFormat, Stream, StreamKind, VideoFormat,
@@ -23,8 +26,30 @@ pub struct Source {
 }
 
 enum Reader {
-    Mkv(Box<MkvFile<File>>),
-    Mp4(Box<mp4_tracer::Reader<File>>),
+    Mkv(Box<MkvFile<Input>>),
+    Mp4(Box<mp4_tracer::Reader<Input>>),
+}
+
+/// A file that stops being readable on demand, because looking for the next
+/// packet of a stream that has few of them can take long.
+struct Input {
+    file: File,
+    is_stopped: Arc<AtomicBool>,
+}
+
+impl Read for Input {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.is_stopped.load(Ordering::Relaxed) {
+            return Err(io::Error::other("stopped"));
+        }
+        self.file.read(buffer)
+    }
+}
+
+impl Seek for Input {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.file.seek(to)
+    }
 }
 
 /// Why nothing could be read.
@@ -83,10 +108,17 @@ impl From<mp4_tracer::Error> for SourceError {
 impl Source {
     /// Opens a file. The first bytes tell the format, not the name.
     pub fn open(path: &Path) -> Result<Source, SourceError> {
+        Source::open_stoppable(path, Arc::default())
+    }
+
+    /// Opens a file. While `is_stopped` is true, reading fails. Afterwards it
+    /// can go on.
+    pub fn open_stoppable(path: &Path, is_stopped: Arc<AtomicBool>) -> Result<Source, SourceError> {
         let mut file = File::open(path)?;
         let mut start = Vec::new();
         (&file).take(8).read_to_end(&mut start)?;
         file.seek(SeekFrom::Start(0))?;
+        let file = Input { file, is_stopped };
         if mp4_tracer::is_mp4(&start) {
             return Source::open_mp4(mp4_tracer::Reader::open(file)?);
         }
@@ -106,7 +138,7 @@ impl Source {
         })
     }
 
-    fn open_mkv(file: MkvFile<File>) -> Source {
+    fn open_mkv(file: MkvFile<Input>) -> Source {
         let streams = file.tracks().iter().enumerate();
         Source {
             streams: streams
@@ -119,7 +151,7 @@ impl Source {
         }
     }
 
-    fn open_mp4(file: mp4_tracer::Reader<File>) -> Result<Source, SourceError> {
+    fn open_mp4(file: mp4_tracer::Reader<Input>) -> Result<Source, SourceError> {
         let streams = file.tracks().iter().enumerate();
         Ok(Source {
             streams: streams
@@ -153,6 +185,26 @@ impl Source {
 
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
+    }
+
+    /// The fonts that are attached to the file for its subtitles.
+    pub fn fonts(&mut self) -> Vec<Vec<u8>> {
+        let Reader::Mkv(file) = &mut self.reader else {
+            return Vec::new();
+        };
+        let is_font = |attachment: &&mkv_tracer::Attachment| {
+            let name = attachment.name.to_ascii_lowercase();
+            let media_type = attachment.media_type.to_ascii_lowercase();
+            [".ttf", ".otf", ".ttc", ".otc"]
+                .iter()
+                .any(|end| name.ends_with(end))
+                || media_type.starts_with("font/")
+                || media_type.contains("truetype")
+                || media_type.contains("opentype")
+        };
+        let fonts: Vec<_> = file.attachments().iter().filter(is_font).cloned().collect();
+        let read = fonts.iter().map(|font| file.read_attachment(font));
+        read.filter_map(Result::ok).collect()
     }
 
     /// Reads only these streams from now on. Go to some time afterwards.
@@ -211,6 +263,11 @@ impl Source {
                     is_key: frame.is_key(),
                     shown: if frame.is_invisible() { 0..0 } else { ALWAYS },
                     trim_end: frame.discard_padding().max(0),
+                    addition: frame
+                        .additions()
+                        .iter()
+                        .find(|addition| addition.id == 1)
+                        .map(|addition| addition.data.clone()),
                     data: frame.into_data(),
                 }))
             }
@@ -229,10 +286,53 @@ impl Source {
                     is_key: packet.sample.is_key,
                     shown: shown.unwrap_or(0..0),
                     trim_end: 0,
+                    addition: None,
                     data: packet.data,
                 }))
             }
         }
+    }
+}
+
+/// The name of a subtitle format for people to read.
+pub(crate) fn subtitle_name(format: Format) -> &'static str {
+    match format {
+        Format::Srt => "SRT",
+        Format::WebVtt | Format::WebVttWebm | Format::WebVttMp4 => "WebVTT",
+        Format::Tx3g => "tx3g",
+        Format::MicroDvd => "MicroDVD",
+        Format::SubViewer => "SubViewer",
+        Format::Mpl2 => "MPL2",
+        Format::TmPlayer => "TMPlayer",
+        Format::VPlayer => "VPlayer",
+        Format::Sami => "SAMI",
+        Format::RealText => "RealText",
+        Format::JacoSub => "JACOsub",
+        Format::Pjs => "PJS",
+        Format::MpSub => "MPSub",
+        Format::AqTitle => "AQTitle",
+        Format::SpruceStl => "Spruce STL",
+        Format::EbuStl => "EBU STL",
+        Format::Lrc => "LRC",
+        Format::Ttml | Format::TtmlSmooth => "TTML",
+        Format::TtmlPictures => "TTML pictures",
+        Format::DcSubtitle => "DCSubtitle",
+        Format::Usf => "USF",
+        Format::Pgs => "PGS",
+        Format::TextSt => "TextST",
+        Format::VobSub => "VobSub",
+        Format::DvbSub => "DVB",
+        Format::Xsub => "XSUB",
+        Format::Svcd => "SVCD",
+        Format::Cvd => "CVD",
+        Format::Scc => "SCC",
+        Format::Mcc => "MCC",
+        Format::Cea608Mp4 => "CEA-608",
+        Format::Cea708Mp4 => "CEA-708",
+        Format::Teletext => "Teletext",
+        Format::Arib => "ARIB",
+        Format::H264Captions | Format::HevcCaptions | Format::Mpeg2Captions => "captions",
+        _ => "subtitles",
     }
 }
 
@@ -241,7 +341,9 @@ fn known_language(language: &str) -> Option<String> {
 }
 
 fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
+    let subtitles = Format::from_matroska(&track.codec_id);
     let kind = match track.kind {
+        _ if subtitles.is_some() => StreamKind::Subtitle,
         MkvKind::Video => StreamKind::Video,
         MkvKind::Audio => StreamKind::Audio,
         MkvKind::Subtitle => StreamKind::Subtitle,
@@ -280,11 +382,10 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         "A_TRUEHD" => (Codec::Other, "TrueHD"),
         "A_VORBIS" => (Codec::Other, "Vorbis"),
         "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA" => (Codec::Ass, "ASS"),
-        "S_HDMV/PGS" => (Codec::Other, "PGS"),
-        "S_TEXT/UTF8" => (Codec::Other, "SRT"),
-        "S_TEXT/WEBVTT" => (Codec::Other, "WebVTT"),
-        "S_VOBSUB" => (Codec::Other, "VobSub"),
-        id => (Codec::Other, id),
+        id => match subtitles {
+            Some(format) => (Codec::Subtitle(format), subtitle_name(format)),
+            None => (Codec::Other, id),
+        },
     };
     Stream {
         index,
@@ -295,6 +396,8 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         language: known_language(&track.language),
         title: track.name.clone(),
         is_default: track.is_default && track.is_enabled,
+        is_forced: track.is_forced,
+        captions: Format::captions_in_matroska(&track.codec_id),
         video: track
             .video
             .as_ref()
@@ -353,13 +456,15 @@ fn mkv_video(video: &mkv_tracer::Video, frame_duration: Option<i64>) -> VideoFor
 }
 
 fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
+    let description = track.descriptions().first();
+    let subtitles = description.and_then(|description| Format::from_mp4(description.format().0));
     let kind = match track.kind() {
+        _ if subtitles.is_some() && !track.is_chapters() => StreamKind::Subtitle,
         Mp4Kind::Video => StreamKind::Video,
         Mp4Kind::Audio => StreamKind::Audio,
         Mp4Kind::Text if !track.is_chapters() => StreamKind::Subtitle,
         _ => StreamKind::Other,
     };
-    let description = track.descriptions().first();
     let audio = description.and_then(|description| description.audio());
     let pcm = audio.and_then(|audio| audio.pcm);
     let format = description.map_or_else(String::new, |d| d.format().to_string());
@@ -393,7 +498,10 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
         Some(Mp4Codec::Dts) => (Codec::Other, "DTS"),
         Some(Mp4Codec::Alac) => (Codec::Other, "ALAC"),
         Some(Mp4Codec::Vorbis) => (Codec::Other, "Vorbis"),
-        _ => (Codec::Other, format.as_str()),
+        _ => match subtitles {
+            Some(format) => (Codec::Subtitle(format), subtitle_name(format)),
+            None => (Codec::Other, format.as_str()),
+        },
     };
     let colr = description.and_then(|description| description.extension(FourCc(*b"colr")));
     let video = description.and_then(|description| description.video());
@@ -407,11 +515,17 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
         codec,
         codec_name: name.to_owned(),
         config: description
-            .and_then(|description| description.config())
+            .and_then(|description| match subtitles {
+                Some(Format::WebVttMp4) => description.extension(FourCc(*b"vttC")),
+                _ => description.config(),
+            })
             .map(<[u8]>::to_vec),
         language: track.language().and_then(known_language),
         title: track.name().map(str::to_owned),
         is_default: track.is_enabled(),
+        is_forced: false,
+        captions: description
+            .and_then(|description| Format::captions_in_mp4(description.format().0)),
         video: video.map(|video| VideoFormat {
             width: video.width,
             height: video.height,

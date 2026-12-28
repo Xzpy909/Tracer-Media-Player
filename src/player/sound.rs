@@ -237,6 +237,7 @@ mod tests {
             is_key: true,
             shown,
             trim_end: 0,
+            addition: None,
             data: Vec::new(),
         }
     }

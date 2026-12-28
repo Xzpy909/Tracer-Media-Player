@@ -12,12 +12,12 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
 
 use super::compare::{Comparison, Look};
-use super::controls::{Action, Controls, View};
+use super::controls::{Action, COVERED, Controls, View};
 use super::folder::FolderCheck;
 use super::frame::edge_at;
-use super::video::{VideoRenderer, shape_of};
+use super::video::{VideoRenderer, fit, shape_of};
 use crate::media::StreamKind;
-use crate::player::Player;
+use crate::player::{Player, SubtitleView, is_subtitle_name};
 
 const SECOND: i64 = 1_000_000_000;
 /// How long the controls stay after the last movement of the mouse.
@@ -92,6 +92,11 @@ struct Open {
     last_volume: f32,
     is_muted: bool,
     is_panel_open: bool,
+    /// Whether to show subtitles, also those of the next file.
+    wants_subtitles: bool,
+    /// The subtitles on the graphics card, and the number of what they show.
+    subtitles: Vec<(egui::TextureHandle, [f32; 4])>,
+    subtitle_version: Option<u64>,
     modifiers: ModifiersState,
     /// When the mouse was last used.
     active: Instant,
@@ -281,6 +286,9 @@ impl Open {
             last_volume: 1.0,
             is_muted: false,
             is_panel_open: false,
+            wants_subtitles: false,
+            subtitles: Vec::new(),
+            subtitle_version: None,
             modifiers: ModifiersState::empty(),
             active: Instant::now(),
             cursor: None,
@@ -295,6 +303,11 @@ impl Open {
     fn open_path(&mut self, path: &Path, start: i64, plays: bool) {
         if path.is_dir() {
             self.act(Action::CheckFolder(path.to_owned(), false));
+        } else if let Some(player) = &mut self.player
+            && is_subtitle_name(path)
+        {
+            player.add_subtitles(path.to_owned());
+            self.wants_subtitles = true;
         } else {
             self.open_file(path, start, plays);
         }
@@ -317,6 +330,8 @@ impl Open {
         self.path = path.to_owned();
         self.video.clear();
         self.other.clear();
+        self.subtitles.clear();
+        self.subtitle_version = None;
         self.controls = Controls::default();
         self.error = None;
         self.name = path
@@ -451,6 +466,65 @@ impl Open {
             let Graphics { device, queue, .. } = &self.graphics;
             self.video.set_picture(device, queue, &shown.picture, color);
         }
+    }
+
+    /// Gets the subtitles for the picture, and uploads them if they are new.
+    fn advance_subtitles(&mut self, opacity: f32) {
+        let area = self.video_area();
+        let scale = self.window.scale_factor() as f32;
+        let Some(player) = &mut self.player else {
+            return;
+        };
+        if self.wants_subtitles && player.subtitles().is_none() {
+            let mut tracks = player.subtitle_tracks();
+            tracks.retain(|track| track.obstacle.is_none());
+            let first = tracks.iter().min_by_key(|track| !track.is_default);
+            if let Some(track) = first {
+                player.select_subtitles(Some(track.id));
+            }
+        }
+        let [left, top, width, height] = area;
+        let covered = if opacity > 0.0 { COVERED * scale } else { 0.0 };
+        let (overlay, version) = player.look_at_subtitles(SubtitleView {
+            time: 0,
+            size: (width as u32, height as u32),
+            border: (left, top),
+            covered: (covered - top).max(0.0),
+        });
+        if self.subtitle_version == Some(version) {
+            return;
+        }
+        self.subtitle_version = Some(version);
+        let context = self.egui.egui_ctx();
+        let limit = self.graphics.config_limit();
+        let parts = overlay.parts.iter();
+        let parts = parts.filter(|part| part.size.iter().all(|&side| side <= limit));
+        self.subtitles = parts
+            .map(|part| {
+                let image = egui::ColorImage::from_rgba_premultiplied(part.size, &part.pixels);
+                let options = egui::TextureOptions::LINEAR;
+                (
+                    context.load_texture("subtitles", image, options),
+                    part.place,
+                )
+            })
+            .collect();
+    }
+
+    /// Where the video is in the window, as left, top, width and height in
+    /// pixels. Without a video, it is the whole window.
+    fn video_area(&self) -> [f32; 4] {
+        let window = self.window.inner_size();
+        let window = (window.width as f32, window.height as f32);
+        let mut streams = self.player.iter().flat_map(|player| player.streams());
+        let shape = streams
+            .find_map(|stream| stream.video.as_ref())
+            .map(|video| {
+                let size = (video.width as f32, video.height as f32);
+                shape_of(size, video.pixel_aspect, video.rotation / 90)
+            });
+        let shape = shape.filter(|(width, height)| *width > 0.0 && *height > 0.0);
+        fit(shape.unwrap_or(window), window)
     }
 
     /// Gets FFmpeg's version of the picture, while paused.
@@ -614,6 +688,7 @@ impl Open {
             Key::Named(NamedKey::ArrowUp) => self.act(Action::Volume(self.volume + 0.05)),
             Key::Named(NamedKey::ArrowDown) => self.act(Action::Volume(self.volume - 0.05)),
             Key::Character("m" | "M") if !event.repeat => self.act(Action::ToggleMute),
+            Key::Character("c" | "C") if !event.repeat => self.act(Action::ToggleSubtitles),
             Key::Character("f" | "F") if !event.repeat => self.act(Action::ToggleFullscreen),
             Key::Named(NamedKey::Escape) => {
                 if self.window.fullscreen().is_some() {
@@ -698,6 +773,19 @@ impl Open {
                     .iter_mut()
                     .for_each(|player| player.select_audio(index));
             }
+            Action::Subtitles(id) => {
+                self.wants_subtitles = id.is_some();
+                self.player
+                    .iter_mut()
+                    .for_each(|player| player.select_subtitles(id));
+            }
+            Action::ToggleSubtitles => {
+                self.wants_subtitles = !self.wants_subtitles;
+                if let Some(player) = &mut self.player {
+                    let last = player.last_subtitles();
+                    player.select_subtitles(last.filter(|_| self.wants_subtitles));
+                }
+            }
             Action::OpenFile => self.ask_for_file(),
             Action::Copy(text) => self.egui.set_clipboard_text(text),
             Action::Save(text) => self.ask_where_to_save(text),
@@ -767,6 +855,13 @@ impl Open {
                 "Videos",
                 &["mkv", "webm", "mka", "mp4", "m4v", "mov", "m4a"],
             )
+            .add_filter(
+                "Subtitles",
+                &[
+                    "srt", "ass", "ssa", "vtt", "sup", "idx", "sub", "ttml", "dfxp", "xml", "smi",
+                    "stl", "scc", "mcc", "usf", "lrc",
+                ],
+            )
             .add_filter("All files", &["*"])
             .set_parent(&self.window);
         let proxy = self.proxy.clone();
@@ -822,6 +917,8 @@ impl Open {
             self.last_volume = self.volume;
         }
         let opacity = self.opacity();
+        self.advance_subtitles(opacity);
+        let area = self.video_area();
         let input = self.egui.take_egui_input(&self.window);
         let view = View {
             name: &self.name,
@@ -836,6 +933,10 @@ impl Open {
         };
         let mut actions = Vec::new();
         let output = self.egui.egui_ctx().clone().run_ui(input, |ui| {
+            // Two versions of a picture are compared without anything on them.
+            if self.comparison.is_none() && !self.is_folder_shown {
+                draw_subtitles(ui, area, &self.subtitles);
+            }
             let folder = self.folder.as_mut().filter(|_| self.is_folder_shown);
             actions.extend(self.controls.show(ui, self.player.as_ref(), folder, &view));
         });
@@ -978,6 +1079,20 @@ impl Open {
         for id in &textures.free {
             self.renderer.free_texture(id);
         }
+    }
+}
+
+/// Lays the subtitles over a video that is in this area, in pixels.
+fn draw_subtitles(ui: &egui::Ui, area: [f32; 4], parts: &[(egui::TextureHandle, [f32; 4])]) {
+    let scale = ui.ctx().pixels_per_point();
+    let [left, top, width, height] = area.map(|length| length / scale);
+    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    for (texture, place) in parts {
+        let min = egui::pos2(left + place[0] * width, top + place[1] * height);
+        let size = egui::vec2(place[2] * width, place[3] * height);
+        let place = egui::Rect::from_min_size(min, size);
+        ui.painter()
+            .image(texture.id(), place, whole, egui::Color32::WHITE);
     }
 }
 

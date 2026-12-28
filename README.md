@@ -11,9 +11,26 @@ It opens MKV, WebM, MP4 and MOV files.
 | Containers | `mkv-tracer`, `mp4-tracer` |
 | Video | `av1-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer` |
 | Sound | `aac-tracer`, `opus-tracer`, and PCM without any |
+| Subtitles | `subtitle-tracer`, and `ass-tracer`, which draws all text |
 
 `flac-tracer` and `mp3-tracer` only read whole files, so FLAC and MP3 inside a
-video are on the list of gaps. Subtitles are not shown yet.
+video are on the list of gaps.
+
+## Subtitles
+
+The CC button and C turn subtitles on and off. With several tracks, the button
+opens a menu, which also names those that no tracer can read. There are three
+kinds:
+
+- Tracks of the file: SRT, ASS, SSA, WebVTT, PGS, VobSub, DVB, TextST, USF and
+  ARIB in MKV, and tx3g, WebVTT, TTML, CEA-608 and CEA-708 in MP4.
+- Captions inside of H.264 and HEVC video. They appear in the menu once some
+  were found while playing.
+- Files of their own. Those beside the video that start with its name, such as
+  `Moonforge.en.srt` for `Moonforge.mkv`, are found by themselves. Others can be
+  dropped on the window.
+
+Fonts come from the file, or else from the computer.
 
 ## Use
 
@@ -53,6 +70,7 @@ window can be moved by dragging any empty part of it or the picture.
 | `,` and `.` | One picture back or forward, while paused |
 | 0 to 9 | Go to 0 to 90 % |
 | ↑, ↓, M | Louder, quieter, mute |
+| C | Subtitles |
 | F, double click | Full screen, without pausing |
 | Q | Quit |
 | Ctrl+I | Which tracer does what, how long pictures take, and the gaps |
@@ -81,7 +99,8 @@ r264-tracer = { path = "../r264-tracer" }
 ## Inside
 
 `src/media` opens files and has one thin adapter for each tracer, `src/player`
-plays in time with one thread each for reading, pictures and sound, and `src/ui`
+plays in time with one thread each for reading, pictures and sound, and two for
+subtitles, and `src/ui`
 draws with `wgpu` and `egui`. `src/check.rs`, `src/folder.rs` and
 `src/compare.rs` look for gaps, without needing the window. The sound card sets the clock. Pictures go to the
 graphics card with all their bits, and a shader turns them into RGB.

@@ -294,7 +294,7 @@ pub fn shape_of(size: (f32, f32), pixel_aspect: f32, quarters: u32) -> (f32, f32
 }
 
 /// Position and size of a shape in the middle of a window, in whole pixels.
-fn fit(shape: (f32, f32), window: (f32, f32)) -> [f32; 4] {
+pub fn fit(shape: (f32, f32), window: (f32, f32)) -> [f32; 4] {
     let factor = (window.0 / shape.0).min(window.1 / shape.1);
     let width = (shape.0 * factor).round().clamp(1.0, window.0.max(1.0));
     let height = (shape.1 * factor).round().clamp(1.0, window.1.max(1.0));

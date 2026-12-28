@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::gaps::{Gap, GapKind, GapLog};
 use crate::media::{
-    AudioDecoder, Source, SourceError, Stream, StreamKind, Trouble, VideoDecoder, obstacle,
+    AudioDecoder, Codec, Packet, Source, SourceError, Stream, StreamKind, SubtitleDecoder, Trouble,
+    TroubleKind, VideoDecoder, obstacle,
 };
 
 /// What came out of a file.
@@ -21,7 +22,7 @@ pub struct Report {
 pub struct StreamReport {
     pub stream: Stream,
     pub packets: u64,
-    /// Decoded pictures, or samples of each sound channel.
+    /// Decoded pictures, samples of each sound channel, or subtitles.
     pub output: u64,
     pub sample_rate: u32,
     /// Time the decoder needed.
@@ -31,6 +32,9 @@ pub struct StreamReport {
 enum Decoder {
     Video(VideoDecoder),
     Audio(AudioDecoder),
+    Subtitle(SubtitleDecoder),
+    /// Its packets are events for `ass-tracer`.
+    Ass,
     None,
 }
 
@@ -55,11 +59,21 @@ pub fn check_while(
     let mut source = Source::open(path)?;
     let mut gaps = GapLog::default();
     let mut lanes: Vec<Lane> = Vec::new();
+    let video = source.streams().iter();
+    let video = video.filter_map(|stream| stream.video.as_ref()).next();
+    let size = video.map(|video| (video.width, video.height));
     for stream in source.streams() {
         let decoder = match stream.kind {
             StreamKind::Video => VideoDecoder::new(stream).map(Decoder::Video),
             StreamKind::Audio => AudioDecoder::new(stream).map(Decoder::Audio),
-            _ => obstacle(stream).map_or(Ok(Decoder::None), Err),
+            _ => match (obstacle(stream), stream.codec) {
+                (Some(trouble), _) => Err(trouble),
+                (None, Codec::Ass) => Ok(Decoder::Ass),
+                (None, Codec::Subtitle(_)) => {
+                    SubtitleDecoder::new(stream, size).map(Decoder::Subtitle)
+                }
+                _ => Ok(Decoder::None),
+            },
         };
         let decoder = decoder.unwrap_or_else(|trouble| {
             gaps.add_trouble(stream, trouble, None, None);
@@ -104,7 +118,7 @@ pub fn check_while(
             break;
         }
         if let Some(lane) = lanes.get_mut(packet.stream) {
-            lane.take(&packet.data, packet.time, &mut gaps);
+            lane.take(&packet, &mut gaps);
         }
     }
     for lane in &mut lanes {
@@ -133,7 +147,8 @@ pub(crate) fn add_source_error(gaps: &mut GapLog, source: &Source, error: Source
 }
 
 impl Lane {
-    fn take(&mut self, data: &[u8], time: Option<i64>, gaps: &mut GapLog) {
+    fn take(&mut self, packet: &Packet, gaps: &mut GapLog) {
+        let (data, time) = (&packet.data, packet.time);
         self.report.packets += 1;
         let start = Instant::now();
         let result = match &mut self.decoder {
@@ -145,6 +160,17 @@ impl Lane {
                 self.report.output += sound.len() as u64;
                 self.report.sample_rate = sound.sample_rate;
             }),
+            Decoder::Subtitle(decoder) => decoder.decode(packet, time.unwrap_or(0)),
+            Decoder::Ass => match ass_tracer::Event::from_matroska(data, 0, 0) {
+                Some(_) => {
+                    self.report.output += 1;
+                    Ok(())
+                }
+                None => {
+                    let what = "a packet has too few fields";
+                    Err(Trouble::new(TroubleKind::Damaged, what))
+                }
+            },
             Decoder::None => Ok(()),
         };
         self.drain(gaps);
@@ -160,6 +186,11 @@ impl Lane {
     }
 
     fn drain(&mut self, gaps: &mut GapLog) {
+        if let Decoder::Subtitle(decoder) = &mut self.decoder {
+            while decoder.next_item().is_some() {
+                self.report.output += 1;
+            }
+        }
         let Decoder::Video(decoder) = &mut self.decoder else {
             return;
         };
@@ -185,8 +216,10 @@ impl Lane {
 
     fn finish(&mut self, gaps: &mut GapLog) {
         let start = Instant::now();
-        if let Decoder::Video(decoder) = &mut self.decoder {
-            decoder.flush();
+        match &mut self.decoder {
+            Decoder::Video(decoder) => decoder.flush(),
+            Decoder::Subtitle(decoder) => decoder.finish(),
+            _ => {}
         }
         self.drain(gaps);
         self.report.time += start.elapsed();
@@ -203,7 +236,7 @@ impl Report {
     pub fn text(&self) -> String {
         let mut text = format!("read by {}\n", self.container);
         for report in &self.streams {
-            if !matches!(report.stream.kind, StreamKind::Video | StreamKind::Audio) {
+            if report.stream.kind == StreamKind::Other {
                 continue;
             }
             let stream = &report.stream;
@@ -221,6 +254,11 @@ impl Report {
                     report.packets,
                     report.output,
                     report.output as f64 / seconds
+                ),
+                StreamKind::Subtitle => write!(
+                    text,
+                    "{} packets, {} subtitles",
+                    report.packets, report.output
                 ),
                 _ => {
                     let length = report.output as f64 / f64::from(report.sample_rate.max(1));
