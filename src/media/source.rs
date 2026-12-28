@@ -15,6 +15,7 @@ use subtitle_tracer::Format;
 
 use super::older::{Header, codec_in_mp4, config_in_mp4, older_name};
 use super::other;
+use super::raw::{RawFormat, UNCOMPRESSED, unknown_pixels};
 use super::wave::wave_codec;
 use super::{
     ALWAYS, AudioFormat, Codec, Coding, Color, Packet, PcmFormat, Stream, StreamKind, VideoFormat,
@@ -412,6 +413,15 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
     let older = video_tracer::Codec::from_matroska(&track.codec_id)
         .or_else(|| video_tracer::Codec::from_fourcc(fourcc?));
     let unknown = fourcc.map(|fourcc| FourCc(fourcc).to_string());
+    let pixels = track.video.as_ref().and_then(|video| video.fourcc);
+    let is_raw = track.codec_id == "V_UNCOMPRESSED";
+    let raw = match &header {
+        _ if is_raw => pixels.and_then(RawFormat::from_fourcc),
+        Some(header) if kind == StreamKind::Video => {
+            RawFormat::from_bitmap(header).or_else(|| RawFormat::from_fourcc(header.fourcc))
+        }
+        _ => None,
+    };
     let mut config = match &header {
         Some(header) => header.config.clone(),
         None => track.codec_private.clone(),
@@ -452,6 +462,7 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         id => match (subtitles, older) {
             (Some(format), _) => (Codec::Subtitle(format), subtitle_name(format)),
             (_, Some(codec)) => (Codec::Older(codec), older_name(codec, fourcc)),
+            _ if is_raw || raw.is_some() => (raw.map_or(Codec::Other, Codec::Raw), UNCOMPRESSED),
             _ => (Codec::Other, unknown.as_deref().unwrap_or(id)),
         },
     };
@@ -477,7 +488,8 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         has_start_codes: false,
         blocked: track
             .unsupported
-            .map(|why| format!("mkv-tracer cannot read this track: {why}")),
+            .map(|why| format!("mkv-tracer cannot read this track: {why}"))
+            .or_else(|| (is_raw && raw.is_none()).then(|| unknown_pixels(pixels))),
     }
 }
 
@@ -552,7 +564,11 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
     let older = description
         .filter(|_| kind == StreamKind::Video)
         .and_then(codec_in_mp4);
+    let raw = fourcc.filter(|_| kind == StreamKind::Video);
+    let raw = raw.and_then(RawFormat::from_fourcc);
     let (codec, name) = match description.map(|description| description.codec()) {
+        // Sound can have the same name.
+        _ if let Some(raw) = raw => (Codec::Raw(raw), UNCOMPRESSED),
         Some(Mp4Codec::H264) => (Codec::H264, "H.264"),
         Some(Mp4Codec::Hevc) => (Codec::Hevc, "HEVC"),
         Some(Mp4Codec::Av1) => (Codec::Av1, "AV1"),

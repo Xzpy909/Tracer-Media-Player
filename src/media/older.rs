@@ -39,6 +39,8 @@ pub(super) fn older_name(codec: Codec, fourcc: Option<[u8; 4]>) -> &'static str 
 pub(super) struct Header {
     pub fourcc: [u8; 4],
     pub size: Option<(u32, u32)>,
+    /// Whether the last row of uncompressed pictures comes first.
+    pub is_bottom_up: bool,
     pub bits_per_pixel: Option<u16>,
     pub config: Option<Vec<u8>>,
     /// Whether the times are in the order of the packets.
@@ -61,6 +63,7 @@ impl Header {
                         *first
                     },
                     size: None,
+                    is_bottom_up: false,
                     bits_per_pixel: None,
                     config: None,
                     has_decoding_times: false,
@@ -88,6 +91,7 @@ impl Header {
             // The height is negative if the first row is at the top.
             size: Some((number(4)?, (number(8)? as i32).unsigned_abs()))
                 .filter(|&(width, height)| width > 0 && height > 0),
+            is_bottom_up: number(8)? as i32 > 0,
             bits_per_pixel: Some(u16::from_le_bytes([data[14], data[15]])),
             config: Some(config.to_vec()).filter(|config| !config.is_empty()),
             has_decoding_times: true,
@@ -142,6 +146,7 @@ mod tests {
         let mut header = Header {
             fourcc: *b"HFYU",
             size: Some((320, 240)),
+            is_bottom_up: false,
             bits_per_pixel: Some(24),
             config: Some(vec![1, 2, 3]),
             has_decoding_times: true,

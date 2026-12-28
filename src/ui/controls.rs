@@ -14,7 +14,7 @@ use super::folder::FolderCheck;
 use super::frame;
 use super::inspector::Inspector;
 use super::ring::{self, Sign};
-use crate::gaps::Gap;
+use crate::gaps::{Gap, GapKind};
 use crate::media::{Stream, StreamKind, obstacle};
 use crate::player::{Player, SubtitleId, SubtitleTrack};
 
@@ -1420,10 +1420,15 @@ fn draw_folder(center: Pos2) -> Vec<egui::Shape> {
 fn gap_screen(ui: &Ui, window: Rect, player: &Player, gap: &Gap, actions: &mut Vec<Action>) {
     let title = match gap.tracer {
         Some(tracer) => format!("{tracer} cannot play this yet"),
-        None => format!("There is no tracer for {} yet", gap.codec),
+        None if gap.kind == GapKind::NoTracer => {
+            format!("There is no tracer for {} yet", gap.codec)
+        }
+        // Uncompressed video needs none.
+        None => format!("The player cannot show this {} yet", gap.codec),
     };
     let detail = match gap.tracer {
         Some(_) => format!("{}: {}", gap.codec, gap.what),
+        None if gap.kind != GapKind::NoTracer => gap.what.clone(),
         None => "The file can be read, but nothing can decode its pictures".into(),
     };
     let has_sound = player

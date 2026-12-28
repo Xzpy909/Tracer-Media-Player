@@ -5,6 +5,7 @@ mod mix;
 mod older;
 mod other;
 mod profile;
+mod raw;
 mod source;
 mod subtitle;
 mod video;
@@ -13,6 +14,7 @@ mod wave;
 pub use audio::{AudioDecoder, Sound};
 pub use mix::{Mixer, Resampler, Speaker};
 pub use profile::{SampleFormat, profile, sample_format};
+pub use raw::RawFormat;
 pub(crate) use source::subtitle_name;
 pub use source::{Source, SourceError};
 pub use subtitle::SubtitleDecoder;
@@ -106,6 +108,8 @@ pub enum Codec {
     Vp9,
     /// One of the many formats of `video-tracer`.
     Older(video_tracer::Codec),
+    /// Uncompressed pictures, which need no tracer.
+    Raw(RawFormat),
     Aac,
     Opus,
     Flac,
@@ -134,7 +138,7 @@ pub enum Codec {
 }
 
 impl Codec {
-    /// The tracer for this codec.
+    /// The tracer for this codec, if there is one and it needs one.
     pub fn tracer(self) -> Option<&'static str> {
         Some(match self {
             Codec::H264 => "r264-tracer",
@@ -161,7 +165,7 @@ impl Codec {
             | Codec::Pcm(_) => "audio-tracer",
             Codec::Ass => "ass-tracer",
             Codec::Subtitle(_) => "subtitle-tracer",
-            Codec::Other => return None,
+            Codec::Raw(_) | Codec::Other => return None,
         })
     }
 }

@@ -879,7 +879,8 @@ fn show_gap(ui: &mut Ui, index: usize, gap: &Gap, actions: &mut Vec<Action>) {
             .iter()
             .map(|(words, style)| (&words[..], *style))
             .collect(),
-        None => vec![("no tracer for it", LABEL)],
+        None if gap.kind == GapKind::NoTracer => vec![("no tracer for it", LABEL)],
+        None => vec![("no tracer needed", LABEL)],
     };
     let mut codec = gap.codec.clone();
     if !gap.variant.is_empty() {
@@ -1135,6 +1136,7 @@ fn format_name(stream: &Stream) -> String {
 fn tracer_name(stream: &Stream) -> String {
     match stream.codec.tracer() {
         Some(tracer) => format!("{tracer} {}", commit(tracer)),
+        None if obstacle(stream).is_none() => "none needed".into(),
         None => "none".into(),
     }
 }

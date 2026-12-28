@@ -35,7 +35,7 @@ fn next_picture(player: &mut Player) -> i64 {
 
 /// Clips with 50 pictures and 2 seconds of sound, and their tracers for the
 /// container and the sound.
-const CLIPS: [(&str, &str, Option<&str>); 29] = [
+const CLIPS: [(&str, &str, Option<&str>); 33] = [
     ("h264_aac.mp4", "mp4-tracer", Some("aac-tracer")),
     ("hevc_opus.mkv", "mkv-tracer", Some("opus-tracer")),
     ("vp9_opus.webm", "mkv-tracer", Some("opus-tracer")),
@@ -80,6 +80,10 @@ const CLIPS: [(&str, &str, Option<&str>); 29] = [
     ("prores.mkv", "mkv-tracer", None),
     ("theora.mkv", "mkv-tracer", None),
     ("wmv2.mkv", "mkv-tracer", None),
+    ("raw10.y4m", "video-container-tracer", None),
+    ("raw_rgb.avi", "video-container-tracer", None),
+    ("raw_uyvy.mkv", "mkv-tracer", None),
+    ("raw_v210.mov", "mp4-tracer", None),
     (
         "mpeg2_mp2.mpg",
         "video-container-tracer",

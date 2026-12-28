@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::thread::available_parallelism;
 
+use super::raw::Raw;
 use super::{Codec, Color, Stream, Trouble, TroubleKind, guard, obstacle};
 
 /// A decoded picture.
@@ -70,7 +71,7 @@ impl Plane {
 }
 
 /// What the tracers have in common.
-trait Adapter: Send {
+pub(super) trait Adapter: Send {
     fn decode(&mut self, data: &[u8], tag: i64) -> Result<(), Trouble>;
     /// Gives a picture as soon as one can be had without waiting.
     fn next(&mut self) -> Result<Option<Picture>, Trouble>;
@@ -153,6 +154,7 @@ fn new_adapter(stream: &Stream) -> Result<Box<dyn Adapter>, Trouble> {
         Codec::Vp8 => Box::new(Vp8::new()),
         Codec::Vp9 => Box::new(Vp9::new()),
         Codec::Older(codec) => Box::new(Older::new(codec, stream)?),
+        Codec::Raw(format) => Box::new(Raw::new(format, stream)?),
         _ => return Err(Trouble::new(TroubleKind::NoTracer, "this is not video")),
     })
 }
