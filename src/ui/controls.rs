@@ -1,6 +1,6 @@
 //! The controls on top of the video, and what is shown without a video.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use super::compare::{Comparison, Look};
 use super::folder::FolderCheck;
 use super::frame;
 use super::inspector::Inspector;
+use super::ring::{self, Sign};
 use crate::gaps::Gap;
 use crate::media::{Stream, StreamKind, obstacle};
 use crate::player::{Player, SubtitleId, SubtitleTrack};
@@ -24,8 +25,8 @@ pub(super) const FAINT: Color32 = Color32::from_rgb(0xb8, 0xae, 0xa4);
 pub(super) const DARK: Color32 = Color32::from_rgb(0x1f, 0x1a, 0x17);
 pub(super) const VIDEO: Color32 = Color32::from_rgb(0xf0, 0x44, 0x1c);
 /// The played part of the seek bar, and what it fades to at its end.
-const PLAYED: Color32 = Color32::from_rgb(0xff, 0x00, 0x33);
-const PLAYED_END: Color32 = Color32::from_rgb(0xff, 0x27, 0x91);
+pub(super) const PLAYED: Color32 = Color32::from_rgb(0xff, 0x00, 0x33);
+pub(super) const PLAYED_END: Color32 = Color32::from_rgb(0xff, 0x27, 0x91);
 /// Where that fade starts.
 const FADE_START: f32 = 0.8;
 pub(super) const SOUND: Color32 = Color32::from_rgb(0xff, 0xcc, 0x12);
@@ -101,6 +102,13 @@ pub enum Action {
     ToggleLook,
     /// Moves the border between both pictures, from 0 to 1.
     Split(f32),
+    /// Looks for updates, or shows the one that is being made.
+    ShowUpdate,
+    CloseUpdate,
+    /// Plays on while an update is being made.
+    KeepWatching,
+    /// Starts the new version in the place of this one.
+    Restart,
 }
 
 /// What the controls need to know besides the player.
@@ -123,6 +131,10 @@ pub struct View<'a> {
     pub refresh_rate: Option<f64>,
     /// In bytes.
     pub file_size: Option<u64>,
+    /// A file or folder that is held above the window.
+    pub held: Option<&'a Path>,
+    /// How much of the top right corner is taken.
+    pub taken: f32,
 }
 
 /// A jump with the keyboard, or a few in a row.
@@ -304,6 +316,9 @@ impl Controls {
                 20.0,
                 FAINT,
             );
+        } else if player.current().is_none() && player.is_waiting() {
+            // It goes on where the start screen had its circle.
+            ring::draw_turning(ui, window.center());
         }
         if let Some(comparison) = view.comparison {
             let shown = player.current().map(|shown| &**shown);
@@ -417,11 +432,8 @@ impl Controls {
         actions: &mut Vec<Action>,
     ) {
         let name = window.min + vec2(EDGE + 8.0, EDGE + 10.0);
-        let mut right = window.right() - EDGE;
-        if !view.is_fullscreen {
-            right = window.right() - frame::BUTTONS - 8.0;
-            frame::buttons(ui, window, view, actions);
-        }
+        let right = window.right() - view.taken - 8.0;
+        frame::buttons(ui, window, view, actions);
         let mut width = right - name.x - 8.0;
         if view.has_folder {
             let place = pos2(right - 150.0, window.top() + EDGE - 2.0);
@@ -535,7 +547,7 @@ impl Controls {
         {
             self.menu = None;
         }
-        if player.is_waiting() && player.is_playing() {
+        if player.is_waiting() && player.is_playing() && player.current().is_some() {
             spinner(ui, window.center());
         }
     }
@@ -942,7 +954,7 @@ fn button(ui: &Ui, place: Rect, name: &str) -> bool {
 }
 
 /// What a button does, and its key, in a small box around `center`.
-fn hint(ui: &Ui, center: Pos2, label: &str, key: Option<&str>) {
+pub(super) fn hint(ui: &Ui, center: Pos2, label: &str, key: Option<&str>) {
     let layout = |words: &str, size: f32| {
         let font = FontId::proportional(size);
         ui.painter()
@@ -1088,7 +1100,7 @@ fn flash_presence(age: f32) -> f32 {
 
 /// A sign for play with all sides alike, for a circle of this radius. The
 /// corners on the left are round, and the tip is nearly sharp.
-fn rounded_triangle(center: Pos2, radius: f32) -> Vec<Pos2> {
+pub(super) fn rounded_triangle(center: Pos2, radius: f32) -> Vec<Pos2> {
     use std::f32::consts::{FRAC_PI_3, PI};
     // Where the corners are rounded from, by how much, and between which
     // directions the outline turns there.
@@ -1289,96 +1301,150 @@ fn spinner(ui: &Ui, center: Pos2) {
     ui.ctx().request_repaint();
 }
 
+/// The circle in the middle opens a file, and what else can be done is where the
+/// controls would be.
 fn start_screen(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
-    let center = window.center();
-    let logo = Rect::from_center_size(center - vec2(0.0, 92.0), vec2(96.0, 68.0));
-    ui.painter().rect_filled(logo, 20.0, VIDEO);
-    let points = [vec2(-12.0, -17.0), vec2(18.0, 0.0), vec2(-12.0, 17.0)];
-    let points = points.map(|by| logo.center() + by).to_vec();
-    ui.painter()
-        .add(egui::Shape::convex_polygon(points, CREAM, Stroke::NONE));
-    let place = center - vec2(0.0, 20.0);
-    text(
-        ui,
-        place,
-        Align2::CENTER_CENTER,
-        "Drop a video or a folder here",
-        24.0,
-        CREAM,
+    let center = ring::center(window, 52.0 + 40.0);
+    let area = Rect::from_center_size(center, Vec2::splat(2.0 * ring::RADIUS));
+    let response = ui
+        .interact(area, Id::unique("open"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let is_held = view.held.is_some();
+    let part = ui.ctx().animate_bool_with_time(
+        response.id.with("swell"),
+        response.hovered() || is_held,
+        SEEK_GROW,
     );
-    let (hint, color) = match view.error {
-        Some(error) => (format!("{}: {error}", view.name), WARNING),
-        None => ("MKV, MP4, AVI, TS and many more".into(), FAINT),
+    let growth = egui::emath::easing::cubic_out(part);
+    let scale = 1.0 + 0.05 * growth;
+    let white = (36.0 * growth).round() as u8;
+    ui.painter().circle_filled(
+        center,
+        ring::RADIUS * scale,
+        Color32::from_white_alpha(white),
+    );
+    let (sign, title, note, color) = match (view.held, view.error) {
+        (Some(path), _) => {
+            let title = if path.is_dir() {
+                "Drop to check this folder"
+            } else {
+                "Drop to play"
+            };
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let name = name.to_string_lossy().into_owned();
+            (Sign::Drop, title, name, ring::GREY)
+        }
+        (None, Some(error)) => {
+            let note = format!("{}: {error}", view.name);
+            (Sign::Trouble, "This file cannot be opened", note, WARNING)
+        }
+        (None, None) => {
+            let note = "or click the circle, Ctrl+O".to_owned();
+            (Sign::Play, "Drop a video or a folder", note, ring::GREY)
+        }
     };
-    let font = FontId::proportional(15.0);
-    let galley = ui
-        .painter()
-        .layout(hint, font, color, (window.width() - 48.0).max(100.0));
-    let place = center + vec2(-galley.size().x / 2.0, 4.0);
-    let below = place.y + galley.size().y + 20.0;
-    ui.painter().galley(place, galley, color);
-    if word_button(ui, pos2(center.x - 164.0, below), "Open file, Ctrl+O", true).1 {
+    ring::draw(ui, center, sign, scale);
+    ring::words(ui, center, title, &[(&note, color)]);
+    if response.clicked() {
         actions.push(Action::OpenFile);
     }
-    if word_button(ui, pos2(center.x + 6.0, below), "Check a folder", false).1 {
-        actions.push(Action::ChooseFolder);
+
+    let mut right = window.right() - EDGE;
+    let tools = [
+        ("Update tracers", Action::ShowUpdate),
+        ("Check a folder", Action::ChooseFolder),
+    ];
+    for (label, action) in tools {
+        let words = layout_line(ui, label, 14.0, Color32::WHITE, f32::INFINITY);
+        let size = vec2(14.0 + 22.0 + 10.0 + words.size().x + 18.0, HEIGHT);
+        let place =
+            Rect::from_min_size(pos2(right - size.x, window.bottom() - EDGE - HEIGHT), size);
+        right = place.left();
+        let response = ui.interact(place, Id::unique(label), Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(place, HEIGHT / 2.0, HOVER);
+        }
+        let sign = place.left_center() + vec2(25.0, 0.0);
+        ui.painter().extend(match action {
+            Action::ShowUpdate => draw_update(sign, 1.0),
+            _ => draw_folder(sign),
+        });
+        let start = pos2(place.left() + 46.0, place.center().y - words.size().y / 2.0);
+        ui.painter().galley(start, words, Color32::WHITE);
+        if response.clicked() {
+            actions.push(action);
+        }
     }
+}
+
+/// Two arrows that follow each other around a circle.
+pub(super) fn draw_update(center: Pos2, scale: f32) -> Vec<egui::Shape> {
+    let stroke = Stroke::new(2.0, Color32::WHITE);
+    let half = |side: f32| {
+        let at = |x: f32, y: f32| center + vec2(x, y) * side * scale;
+        let from = if side > 0.0 {
+            0.0
+        } else {
+            std::f32::consts::PI
+        };
+        let corner = vec![at(-6.7, -8.3), at(-6.7, -4.0), at(-2.4, -4.0)];
+        [
+            // From the right end over the top to the arrow on the left.
+            arc(center, 7.8 * scale, from - 0.13, from - 2.6, stroke),
+            egui::Shape::line(corner, stroke),
+        ]
+    };
+    [1.0, -1.0].into_iter().flat_map(half).collect()
+}
+
+/// A folder with a tick.
+fn draw_folder(center: Pos2) -> Vec<egui::Shape> {
+    let stroke = Stroke::new(2.0, Color32::WHITE);
+    let at = |x: f32, y: f32| center + vec2(x, y);
+    let outline = [
+        at(-8.5, -6.5),
+        at(-3.0, -6.5),
+        at(-0.8, -4.0),
+        at(8.5, -4.0),
+        at(8.5, 7.0),
+        at(-8.5, 7.0),
+    ];
+    let tick = [at(-3.2, 1.5), at(-0.9, 3.8), at(3.6, -0.8)];
+    vec![
+        egui::Shape::closed_line(outline.to_vec(), stroke),
+        egui::Shape::line(tick.to_vec(), stroke),
+    ]
 }
 
 /// Tells which tracer stopped, and on what.
 fn gap_screen(ui: &Ui, window: Rect, player: &Player, gap: &Gap, actions: &mut Vec<Action>) {
-    let width = (window.width() - 48.0).clamp(200.0, 560.0);
     let title = match gap.tracer {
         Some(tracer) => format!("{tracer} cannot play this yet"),
         None => format!("There is no tracer for {} yet", gap.codec),
     };
     let detail = match gap.tracer {
-        Some(_) => format!("{}, {}: {}", gap.codec, gap.kind.label(), gap.what),
-        None => "The container is fine, but nothing can decode the pictures.".into(),
+        Some(_) => format!("{}: {}", gap.codec, gap.what),
+        None => "The file can be read, but nothing can decode its pictures".into(),
     };
     let has_sound = player
         .streams()
         .iter()
         .any(|stream| stream.kind == StreamKind::Audio);
     let rest = match player.audio() {
-        Some(_) => "The sound plays on.",
-        None if has_sound => "The sound cannot be played either.",
-        None => "The file has no sound.",
+        Some(_) => "The sound plays on",
+        None if has_sound => "The sound cannot be played either",
+        None => "The file has no sound",
     };
-    let layout = |words: String, size, color| {
-        ui.painter()
-            .layout(words, FontId::proportional(size), color, width - 64.0)
-    };
-    let title = layout(title, 22.0, CREAM);
-    let detail = layout(detail, 15.0, WARNING);
-    let rest = layout(rest.into(), 15.0, FAINT);
-    let height = title.size().y + detail.size().y + rest.size().y + 24.0 + 20.0 + 40.0 + 56.0;
     // The controls need the lower part.
-    let center = window.center() - vec2(0.0, 40.0);
-    let card = Rect::from_center_size(center, vec2(width, height));
-    ui.painter().rect_filled(card, 20.0, DARK);
-    let border = Stroke::new(1.0, Color32::from_white_alpha(26));
-    ui.painter()
-        .rect_stroke(card, 20.0, border, StrokeKind::Inside);
-    let mut place = card.min + vec2(32.0, 28.0);
-    for (galley, space) in [(title, 12.0), (detail, 12.0), (rest, 20.0)] {
-        let next = place.y + galley.size().y + space;
-        ui.painter().galley(place, galley, CREAM);
-        place.y = next;
-    }
-    let (copy, is_clicked) = word_button(ui, place, "Copy gap list", true);
-    if is_clicked {
-        actions.push(Action::Copy(player.gaps().report()));
-    }
-    if word_button(
-        ui,
-        copy.right_top() + vec2(10.0, 0.0),
-        "Open another file",
-        false,
-    )
-    .1
-    {
-        actions.push(Action::OpenFile);
+    let center = ring::trouble(ui, window, 78.0 + 14.0 + 40.0 + COVERED);
+    let detail = detail.lines().next().unwrap_or_default();
+    let notes = [(detail, WARNING), (rest, ring::GREY)];
+    let below = ring::words(ui, center, &title, &notes);
+    let labels = ["Look for an update", "Copy gap list"];
+    match ring::buttons(ui, pos2(center.x, below + 14.0), &labels) {
+        Some(0) => actions.push(Action::ShowUpdate),
+        Some(_) => actions.push(Action::Copy(player.gaps().report())),
+        None => {}
     }
 }
 
@@ -1464,6 +1530,8 @@ mod tests {
                 error: None,
                 comparison: None,
                 has_folder: false,
+                held: None,
+                taken: 0.0,
             };
             let mut place = Rect::NOTHING;
             let mut actions = Vec::new();

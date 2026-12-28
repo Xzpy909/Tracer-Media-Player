@@ -83,6 +83,23 @@ window can be moved by dragging any empty part of it or the picture.
 | N, P | Next or previous difference, while comparing |
 | D | Show where the pictures differ, or both of them |
 | Ctrl+O | Open a file, or drop one on the window |
+| Ctrl+U | Look for updates |
+
+## Updates
+
+*Update tracers* on the start screen, the two arrows in the inspector and Ctrl+U look for
+newer versions of the player and of each tracer, and list what an update would get. *Update*
+builds them on this computer, puts the new program in the place of the old one, and starts it
+where the video was. The video can go on while it builds.
+
+This needs [Rust](https://rustup.rs) with the MSVC build tools. The first update builds
+everything and takes several minutes, and later ones only what has changed. The builds are in
+`%LOCALAPPDATA%\Tracer Player\update`, which can be deleted at any time.
+
+The source of a tracer can be a branch (`main`), a commit (`5b92098`), or a folder on this
+computer. If a tracer has changed so much that the player has to change too, the message of
+the compiler is shown and nothing is replaced. To leave that tracer out, enter the commit in
+use as its source.
 
 ## Build
 
@@ -106,7 +123,7 @@ r264-tracer = { path = "../r264-tracer" }
 `src/media` opens files and has one thin adapter for each tracer, `src/player`
 plays in time with one thread each for reading, pictures and sound, and two for
 subtitles, and `src/ui`
-draws with `wgpu` and `egui`. `src/check.rs`, `src/folder.rs` and
+draws with `wgpu` and `egui`. `src/update.rs` makes updates. `src/check.rs`, `src/folder.rs` and
 `src/compare.rs` look for gaps, without needing the window. The sound card sets the clock. Pictures go to the
 graphics card with all their bits, and a shader turns them into RGB.
 

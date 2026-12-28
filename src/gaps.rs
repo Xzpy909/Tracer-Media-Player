@@ -172,10 +172,14 @@ pub fn commit(tracer: &str) -> &'static str {
         line.strip_prefix(tracer)
             .is_some_and(|rest| rest.starts_with(" = "))
     });
+    if line.is_some_and(|line| line.contains("path = ")) {
+        return "(local version)";
+    }
     let revision = line.and_then(|line| line.split("rev = \"").nth(1));
-    revision
-        .and_then(|revision| revision.get(..8))
-        .unwrap_or("(not used)")
+    let revision = revision.and_then(|rest| rest.split('"').next());
+    revision.map_or("(not used)", |revision| {
+        revision.get(..8).unwrap_or(revision)
+    })
 }
 
 #[cfg(test)]

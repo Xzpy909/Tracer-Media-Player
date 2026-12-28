@@ -9,6 +9,7 @@ use egui::{Color32, FontId, Galley, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos
 
 use super::controls::{
     Action, DARK, EDGE, HOVER, SOUND, SUBTITLES, VIDEO, View, WARNING, clock, draw_arrows,
+    draw_update,
 };
 use crate::gaps::{Gap, GapKind, commit};
 use crate::media::{
@@ -420,6 +421,12 @@ impl Inspector {
         let arrows = draw_arrows(resize, !self.is_small, 0.75);
         if sign_button(ui, resize, "size", arrows) {
             self.is_small = !self.is_small;
+        }
+        if !self.is_small {
+            let update = resize - vec2(36.0, 0.0);
+            if sign_button(ui, update, "update", draw_update(update, 0.9)) {
+                actions.push(Action::ShowUpdate);
+            }
         }
         if sign_button(ui, center, "close", draw_cross(center)) {
             actions.push(Action::TogglePanel);
