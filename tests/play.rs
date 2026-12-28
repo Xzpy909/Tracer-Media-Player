@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tracer_player::check::check;
 use tracer_player::gaps::GapKind;
-use tracer_player::media::StreamKind;
+use tracer_player::media::{StreamKind, shrink};
 use tracer_player::player::{Player, Step};
 
 const MILLI: i64 = 1_000_000;
@@ -254,4 +254,55 @@ fn plays_the_rest_around_a_gap() {
     let time = start.elapsed().as_secs_f64();
     assert!((0.3..1.0).contains(&time), "it took {time} s");
     assert_eq!(player.missing_video().unwrap().kind, GapKind::NoTracer);
+}
+
+#[test]
+fn makes_thumbnails() {
+    const BOX: (usize, usize) = (160, 120);
+    for (name, ..) in CLIPS {
+        let mut player = open(name, 0);
+        assert_eq!(player.best_thumbnail(0), None, "{name}");
+        player.start_thumbnails(BOX);
+        player.want_thumbnail(Some(1500 * MILLI));
+        let start = Instant::now();
+        let key = loop {
+            if let Some(key) = player.best_thumbnail(1500 * MILLI) {
+                break key;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "{name} has none");
+            player.tick();
+            sleep(Duration::from_millis(1));
+        };
+        // The place for that time goes from 1.5 to 2 seconds.
+        assert!(key <= 1800 * MILLI, "{name} has one for {key} ns");
+        let small = player.load_thumbnail(key).unwrap();
+
+        // It has to be what the player shows at that time, or a little later if
+        // the file only tells when to decode it.
+        player.seek(key + MILLI);
+        let mut streams = player.streams().iter();
+        let format = streams.find_map(|stream| stream.video.as_ref()).unwrap();
+        let format = format.clone();
+        let count = if format.coding.has_decoding_times {
+            4
+        } else {
+            1
+        };
+        let mut difference = f32::INFINITY;
+        for _ in 0..count {
+            next_picture(&mut player);
+            let shown = &player.current().unwrap().picture;
+            let expected = shrink(shown, &format, BOX);
+            let sizes = [&small, &expected].map(|picture| (picture.width, picture.height));
+            assert_eq!(sizes[0], sizes[1], "{name}");
+            let pairs = small.rgb.iter().zip(&expected.rgb);
+            let sum: u32 = pairs.map(|(a, b)| u32::from(a.abs_diff(*b))).sum();
+            difference = difference.min(sum as f32 / small.rgb.len() as f32);
+            while player.next_time().is_none() {
+                sleep(Duration::from_millis(1));
+            }
+            player.step_forward();
+        }
+        assert!(difference < 4.0, "{name} is off by {difference}");
+    }
 }

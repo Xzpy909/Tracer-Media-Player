@@ -12,13 +12,13 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
 
 use super::compare::{Comparison, Look};
-use super::controls::{Action, COVERED, Controls, EDGE, View};
+use super::controls::{Action, COVERED, Controls, EDGE, View, thumbnail_box};
 use super::folder::FolderCheck;
 use super::frame::{self, edge_at};
 use super::updater::UpdateScreen;
 use super::video::{VideoRenderer, fit, shape_of};
 use crate::media::{EXTENSIONS, StreamKind};
-use crate::player::{Player, Step, SubtitleView, is_subtitle_name};
+use crate::player::{Player, Step, SubtitleView, clean_up_thumbnails, is_subtitle_name};
 use crate::update::{self, Updater};
 
 const SECOND: i64 = 1_000_000_000;
@@ -280,6 +280,7 @@ impl Open {
         window.request_redraw();
         let program = std::env::current_exe()?;
         update::clean_up(program.clone());
+        std::thread::spawn(clean_up_thumbnails);
         let updater = Updater::new(update::usual_folder(), program, waker(&proxy));
         let update = UpdateScreen::new(updater, is_updated);
         Ok(Open {
@@ -608,6 +609,11 @@ impl Open {
                 if self.cursor != Some(*position) {
                     self.cursor = Some(*position);
                     self.active = Instant::now();
+                    if let Some(player) = &self.player {
+                        // Without the mouse, nobody would see them.
+                        let scale = self.window.scale_factor() as f32;
+                        player.start_thumbnails(thumbnail_box(scale));
+                    }
                 }
             }
             // Clicks keep the controls, but only moving brings them back.

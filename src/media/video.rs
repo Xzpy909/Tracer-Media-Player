@@ -93,19 +93,30 @@ pub(super) trait Adapter: Send {
 pub struct VideoDecoder {
     adapter: Box<dyn Adapter>,
     stream: Stream,
+    threads: usize,
 }
 
 impl VideoDecoder {
     /// Fails if there is no tracer for the stream, or if it does not accept the
     /// configuration.
     pub fn new(stream: &Stream) -> Result<VideoDecoder, Trouble> {
+        VideoDecoder::with_threads(stream, usual_threads())
+    }
+
+    /// The same, but all work is done on the thread that asks for it.
+    pub fn without_threads(stream: &Stream) -> Result<VideoDecoder, Trouble> {
+        VideoDecoder::with_threads(stream, 0)
+    }
+
+    fn with_threads(stream: &Stream, threads: usize) -> Result<VideoDecoder, Trouble> {
         if let Some(trouble) = obstacle(stream) {
             return Err(trouble);
         }
-        let adapter = guard(|| new_adapter(stream))?;
+        let adapter = guard(|| new_adapter(stream, threads))?;
         Ok(VideoDecoder {
             adapter,
             stream: stream.clone(),
+            threads,
         })
     }
 
@@ -150,30 +161,31 @@ impl VideoDecoder {
         if result
             .as_ref()
             .is_err_and(|trouble| trouble.kind == TroubleKind::Crashed)
-            && let Ok(adapter) = guard(|| new_adapter(&self.stream))
+            && let Ok(adapter) = guard(|| new_adapter(&self.stream, self.threads))
         {
             self.adapter = adapter;
         }
     }
 }
 
-fn new_adapter(stream: &Stream) -> Result<Box<dyn Adapter>, Trouble> {
+/// With 0 threads, the decoder starts none of its own.
+fn new_adapter(stream: &Stream, threads: usize) -> Result<Box<dyn Adapter>, Trouble> {
     let config = stream.config.as_deref();
     Ok(match stream.codec {
-        Codec::H264 => Box::new(H264::new(config, stream.has_start_codes)?),
-        Codec::Hevc => Box::new(Hevc::new(config, stream.has_start_codes)?),
-        Codec::Av1 => Box::new(Av1::new(config)),
+        Codec::H264 => Box::new(H264::new(config, stream.has_start_codes, threads)?),
+        Codec::Hevc => Box::new(Hevc::new(config, stream.has_start_codes, threads)?),
+        Codec::Av1 => Box::new(Av1::new(config, threads)),
         Codec::Av2 => Box::new(Av2::new(config)),
         Codec::Vp8 => Box::new(Vp8::new()),
-        Codec::Vp9 => Box::new(Vp9::new()),
-        Codec::Older(codec) => Box::new(Older::new(codec, stream)?),
+        Codec::Vp9 => Box::new(Vp9::new(threads)),
+        Codec::Older(codec) => Box::new(Older::new(codec, stream, threads)?),
         Codec::Raw(format) => Box::new(Raw::new(format, stream)?),
         _ => return Err(Trouble::new(TroubleKind::NoTracer, "this is not video")),
     })
 }
 
 /// Threads for a decoder. One core stays free for the rest of the player.
-fn threads() -> usize {
+fn usual_threads() -> usize {
     available_parallelism()
         .map_or(4, usize::from)
         .saturating_sub(1)
@@ -193,8 +205,8 @@ struct H264 {
 }
 
 impl H264 {
-    fn new(config: Option<&[u8]>, has_start_codes: bool) -> Result<H264, Trouble> {
-        let mut decoder = r264_tracer::Decoder::with_threads(threads());
+    fn new(config: Option<&[u8]>, has_start_codes: bool, threads: usize) -> Result<H264, Trouble> {
+        let mut decoder = r264_tracer::Decoder::with_threads(threads);
         if has_start_codes {
             // The packets can have all that is needed.
             for unit in r264_tracer::nal::annex_b_units(config.unwrap_or_default()) {
@@ -287,7 +299,7 @@ struct Hevc {
 }
 
 impl Hevc {
-    fn new(config: Option<&[u8]>, has_start_codes: bool) -> Result<Hevc, Trouble> {
+    fn new(config: Option<&[u8]>, has_start_codes: bool, threads: usize) -> Result<Hevc, Trouble> {
         let short = || {
             Trouble::new(
                 TroubleKind::Damaged,
@@ -303,7 +315,7 @@ impl Hevc {
             (Some(length_size), sets)
         };
         let mut options = r265_tracer::Options::default();
-        options.threads = threads().min(8);
+        options.threads = threads.clamp(1, 8);
         let mut decoder = r265_tracer::Decoder::new(options);
         for set in sets {
             decoder.push_nal(set).map_err(trouble_265)?;
@@ -467,18 +479,20 @@ struct Av1 {
     waiting: Waiting<av1_tracer::Frame>,
     /// The sequence header in the `av1C` box. The stream may leave it out.
     header: Vec<u8>,
+    threads: usize,
 }
 
 impl Av1 {
-    fn new(config: Option<&[u8]>) -> Av1 {
+    fn new(config: Option<&[u8]>, threads: usize) -> Av1 {
         let header = config
             .and_then(|config| config.get(4..))
             .unwrap_or_default()
             .to_vec();
         let mut av1 = Av1 {
             decoder: av1_tracer::Decoder::new(),
-            waiting: Waiting::new(threads()),
+            waiting: Waiting::new(threads),
             header,
+            threads,
         };
         av1.reset();
         av1
@@ -546,7 +560,7 @@ impl Adapter for Av1 {
         self.waiting.clear();
         // The tracer has no way to forget only the frames.
         self.decoder = av1_tracer::Decoder::new();
-        self.decoder.set_threads(threads());
+        self.decoder.set_threads(self.threads.max(1));
         if !self.header.is_empty() {
             // If it is wrong, the packets have their own.
             let _ = self.decoder.decode(&self.header);
@@ -646,15 +660,17 @@ impl Adapter for Vp8 {
 struct Vp9 {
     decoder: vpx_tracer::vp9::Decoder,
     waiting: Waiting<vpx_tracer::Frame>,
+    threads: usize,
 }
 
 impl Vp9 {
-    fn new() -> Vp9 {
+    fn new(threads: usize) -> Vp9 {
         let mut decoder = vpx_tracer::vp9::Decoder::new();
-        decoder.set_threads(threads());
+        decoder.set_threads(threads.max(1));
         Vp9 {
             decoder,
-            waiting: Waiting::new(threads()),
+            waiting: Waiting::new(threads),
+            threads,
         }
     }
 }
@@ -678,7 +694,7 @@ impl Adapter for Vp9 {
     }
 
     fn reset(&mut self) {
-        *self = Vp9::new();
+        *self = Vp9::new(self.threads);
     }
 }
 
@@ -687,8 +703,8 @@ struct Older {
 }
 
 impl Older {
-    fn new(codec: video_tracer::Codec, stream: &Stream) -> Result<Older, Trouble> {
-        let mut decoder = video_tracer::Decoder::with_threads(codec, threads());
+    fn new(codec: video_tracer::Codec, stream: &Stream, threads: usize) -> Result<Older, Trouble> {
+        let mut decoder = video_tracer::Decoder::with_threads(codec, threads.max(1));
         if let Some(video) = &stream.video {
             let coding = &video.coding;
             // The configuration may only make sense with these.

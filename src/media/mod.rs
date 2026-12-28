@@ -2,6 +2,7 @@
 
 mod audio;
 mod av2;
+mod convert;
 mod mix;
 mod older;
 mod other;
@@ -13,6 +14,7 @@ mod video;
 mod wave;
 
 pub use audio::{AudioDecoder, Sound};
+pub use convert::{Light, SmallPicture, ToRgb, shrink};
 pub use mix::{Mixer, Resampler, Speaker};
 pub use profile::{SampleFormat, profile, sample_format};
 pub use raw::RawFormat;

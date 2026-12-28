@@ -13,6 +13,7 @@ M2TS, MPG, VOB, AVI, FLV, WMV, OGV, OGM, RM, MXF, NUT, WTV and more.
 | Video | `av1-tracer`, `av2-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer`, and `video-tracer` for all older and professional formats |
 | Sound | `aac-tracer`, `opus-tracer`, `flac-tracer`, and `audio-tracer` for PCM, ADPCM, AC-3, E-AC-3, DTS, TrueHD, MP1, MP2, MP3, ALAC, Vorbis, WavPack and WMA |
 | Subtitles | `subtitle-tracer`, and `ass-tracer`, which draws all text |
+| Thumbnails | `jpeg-tracer` |
 
 Atmos and DTS:X play as their normal channels.
 
@@ -79,6 +80,12 @@ else from `PATH`. The variable `TRACER_FFMPEG` can name another one.
 The controls go away 3 seconds after the mouse last moved, also while paused. The
 window can be moved by dragging any empty part of it or the picture.
 
+Pointing at the seek bar shows a small picture of that place. These are made while the video
+plays, starting when the mouse first moves over the window, on one thread with low priority that
+waits when playing needs the processor. Only key frames are used, so a picture can be a few
+seconds off. With no key frame within a minute, there is only the time. The pictures are JPEG
+files in `Tracer Player thumbnails` in the temporary folder until the video is closed.
+
 | Key | |
 | --- | --- |
 | Space, K | Play or pause |
@@ -132,8 +139,8 @@ r264-tracer = { path = "../r264-tracer" }
 ## Inside
 
 `src/media` opens files and has one thin adapter for each tracer, `src/player`
-plays in time with one thread each for reading, pictures and sound, and two for
-subtitles, and `src/ui`
+plays in time with one thread each for reading, pictures and sound, two for
+subtitles and one for thumbnails, and `src/ui`
 draws with `wgpu` and `egui`. `src/update.rs` makes updates. `src/check.rs`, `src/folder.rs` and
 `src/compare.rs` look for gaps, without needing the window. The sound card sets the clock. Pictures go to the
 graphics card with all their bits, and a shader turns them into RGB.
@@ -142,6 +149,12 @@ The fonts are [Roboto](https://github.com/googlefonts/roboto-classic) and
 [Roboto Mono](https://github.com/googlefonts/robotomono), under the SIL Open Font
 License in `src/ui/fonts/OFL.txt`. They are built into the program.
 
-## Credit
+## License
 
-[NOTICE](NOTICE) names this project and the work of others that is in the program.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.
+
+If you pass on Tracer Player or a program that contains parts of it, please give credit: keep the
+copyright line and the text of the license that you chose. With the Apache License,
+[NOTICE](NOTICE) belongs to it too. It also names the work of others that is in the program, which
+keeps its own licenses.
