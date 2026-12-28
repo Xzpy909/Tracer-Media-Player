@@ -43,6 +43,9 @@ FFmpeg is not part of the player. It runs as a program of its own, and only when
 a comparison is asked for. The player takes `ffmpeg.exe` from its own folder, or
 else from `PATH`. The variable `TRACER_FFMPEG` can name another one.
 
+The controls go away 3 seconds after the mouse last moved, also while paused. The
+window can be moved by dragging any empty part of it or the picture.
+
 | Key | |
 | --- | --- |
 | Space, K | Play or pause |

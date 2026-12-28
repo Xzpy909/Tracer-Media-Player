@@ -37,8 +37,15 @@ const HEIGHT: f32 = 48.0;
 const VOLUME_SLIDER: f32 = 72.0;
 /// How long the playhead tells how far the keyboard has jumped.
 const SKIP_SHOWN: Duration = Duration::from_millis(900);
-/// How long the sign for play or pause in the middle takes to fade.
-const FLASH_SHOWN: Duration = Duration::from_millis(500);
+/// How long the sign for play or pause in the middle takes to appear, when it
+/// starts to go, and how long that takes, in seconds.
+const FLASH_IN: f32 = 0.39;
+const FLASH_STAY: f32 = 0.79;
+const FLASH_OUT: f32 = 0.25;
+/// Its size.
+const FLASH_RADIUS: f32 = 52.0;
+/// How close to the border between both pictures the mouse can grab it.
+const SPLIT_GRIP: f32 = 24.0;
 /// Distance from the edge of the window.
 pub(super) const EDGE: f32 = 12.0;
 
@@ -121,6 +128,7 @@ pub struct Controls {
     flash: Option<(bool, Instant)>,
     /// When the video was clicked, while that may become a double click.
     click: Option<f64>,
+    is_split_dragged: bool,
     is_volume_open: bool,
     is_volume_dragged: bool,
     is_audio_menu_open: bool,
@@ -152,7 +160,16 @@ impl Controls {
 
     /// Shows in the middle that it plays from now on, or pauses.
     pub fn flash(&mut self, is_playing: bool) {
-        self.flash = Some((is_playing, Instant::now()));
+        let now = Instant::now();
+        // One that is still there only changes its sign.
+        let age = self.flash.map_or(0.0, |(_, start)| flash_age(start));
+        let age = if age < FLASH_STAY {
+            age.min(FLASH_IN)
+        } else {
+            0.0
+        };
+        let start = now.checked_sub(Duration::from_secs_f32(age));
+        self.flash = Some((is_playing, start.unwrap_or(now)));
     }
 
     /// Draws everything, and returns what was asked for.
@@ -166,28 +183,34 @@ impl Controls {
         let mut actions = Vec::new();
         let window = ui.max_rect();
         if let Some(folder) = folder {
-            frame::move_area(ui, window, view, &mut actions);
+            frame::body(ui, window, view, &mut actions);
             folder.show(ui, window, &mut actions);
             frame::buttons(ui, window, view, false, &mut actions);
             return actions;
         }
         let Some(player) = player else {
-            frame::move_area(ui, window, view, &mut actions);
+            frame::body(ui, window, view, &mut actions);
             start_screen(ui, window, view, &mut actions);
             frame::buttons(ui, window, view, false, &mut actions);
             return actions;
         };
         let background = ui.interact(window, Id::unique("video"), Sense::click_and_drag());
-        if let Some(comparison) = view.comparison
-            && comparison.look == Look::Split
-            && background.dragged()
-            && let Some(pointer) = background.interact_pointer_pos()
-        {
+        let split = view.comparison.filter(|comparison| {
+            // Only the border moves the border, and the rest moves the window.
+            let border = egui::lerp(window.x_range(), comparison.split);
+            let origin = ui.input(|input| input.pointer.press_origin());
+            let is_near = origin.is_some_and(|origin| (origin.x - border).abs() < SPLIT_GRIP);
+            comparison.look == Look::Split && (is_near || self.is_split_dragged)
+        });
+        self.is_split_dragged = split.is_some() && background.dragged();
+        if !self.is_split_dragged {
+            frame::grab(&background, view, &mut actions);
+        } else if let Some(pointer) = background.interact_pointer_pos() {
             let split = (pointer.x - window.left()) / window.width();
             actions.push(Action::Split(split.clamp(0.0, 1.0)));
         }
         self.click_video(ui, &background, &mut actions);
-        frame::move_area(ui, window, view, &mut actions);
+        frame::top(ui, window, view, &mut actions);
         if let Some(gap) = player.missing_video() {
             gap_screen(ui, window, player, &gap, &mut actions);
         } else if player
@@ -223,6 +246,10 @@ impl Controls {
         if view.opacity > 0.0 {
             ui.multiply_opacity(view.opacity);
             self.bar(ui, window, player, view, &mut actions);
+        } else if self.skip.as_ref().is_some_and(Skip::is_shown) {
+            // A jump with the keyboard shows where it went, and nothing else.
+            let y = seek_bar_y(window);
+            self.seek_bar(ui, window, y, player, view, &mut actions);
         }
         actions
     }
@@ -255,31 +282,43 @@ impl Controls {
         }
     }
 
-    /// A round sign that grows and fades after playing or pausing.
+    /// A round sign that pops up after playing or pausing, stays for a moment,
+    /// and shrinks while it fades.
     fn draw_flash(&mut self, ui: &Ui, center: Pos2) {
         let Some((is_playing, start)) = self.flash else {
             return;
         };
-        let part = start.elapsed().as_secs_f32() / FLASH_SHOWN.as_secs_f32();
-        if part >= 1.0 {
+        let age = flash_age(start);
+        if age >= FLASH_STAY + FLASH_OUT {
             self.flash = None;
             return;
         }
-        ui.ctx().request_repaint();
-        let mut painter = ui.painter().clone();
-        // It stays clear at first, and then fades.
-        painter.multiply_opacity(1.0 - egui::emath::easing::quadratic_in(part));
-        let radius = egui::lerp(36.0..=52.0, egui::emath::easing::cubic_out(part));
-        painter.circle_filled(center, radius, Color32::from_black_alpha(150));
+        if (FLASH_IN..FLASH_STAY).contains(&age) {
+            let left = Duration::from_secs_f32(FLASH_STAY - age);
+            ui.ctx().request_repaint_after(left);
+        } else {
+            ui.ctx().request_repaint();
+        }
+        let presence = flash_presence(age);
+        let painter = ui.painter();
+        let radius = FLASH_RADIUS * egui::lerp(0.75..=1.0, presence);
+        let shade = 0.6 * presence;
+        let byte = |part: f32| (part * 255.0).round() as u8;
+        painter.circle_filled(center, radius, Color32::from_black_alpha(byte(shade)));
+        // The sign fades together with the circle, so it takes back the shade
+        // below it. Otherwise it would turn gray.
+        let white = byte(presence);
+        let cover = byte(1.0 - (1.0 - presence) / (1.0 - shade));
+        let white = Color32::from_rgba_premultiplied(white, white, white, cover);
         if is_playing {
-            let points = rounded_triangle(center + vec2(radius * 0.08, 0.0), radius);
-            let shape = egui::Shape::convex_polygon(points, Color32::WHITE, Stroke::NONE);
+            let points = rounded_triangle(center, radius);
+            let shape = egui::Shape::convex_polygon(points, white, Stroke::NONE);
             painter.add(shape);
         } else {
             for side in [-1.0, 1.0] {
-                let bar = center + vec2(side * radius * 0.27, 0.0);
-                let bar = Rect::from_center_size(bar, vec2(0.28, 1.04) * radius);
-                painter.rect_filled(bar, radius * 0.07, Color32::WHITE);
+                let bar = center + vec2(side * radius * 0.26, 0.0);
+                let bar = Rect::from_center_size(bar, vec2(0.29, 1.04) * radius);
+                painter.rect_filled(bar, radius * 0.08, white);
             }
         }
     }
@@ -311,7 +350,7 @@ impl Controls {
         ui.painter().galley(name, galley, CREAM);
 
         let top = window.bottom() - EDGE - HEIGHT;
-        self.seek_bar(ui, window, top - 16.0, player, view, actions);
+        self.seek_bar(ui, window, seek_bar_y(window), player, view, actions);
 
         // From the left: play, volume, time.
         let mut left = window.left() + EDGE;
@@ -747,6 +786,10 @@ fn hint(ui: &Ui, center: Pos2, label: &str, key: Option<&str>) {
     }
 }
 
+fn seek_bar_y(window: Rect) -> f32 {
+    window.bottom() - EDGE - HEIGHT - 16.0
+}
+
 /// A button with words on it, which starts at `min`.
 pub(super) fn word_button(ui: &Ui, min: Pos2, label: &str, is_main: bool) -> (Rect, bool) {
     let color = if is_main { Color32::WHITE } else { CREAM };
@@ -809,20 +852,35 @@ fn draw_play(ui: &Ui, center: Pos2) {
     ui.painter().add(shape);
 }
 
-/// A sign for play with round corners, for a circle of this radius.
+/// For how many seconds the sign in the middle has been there.
+fn flash_age(start: Instant) -> f32 {
+    start.elapsed().as_secs_f32()
+}
+
+/// How far the sign in the middle is there, from 0 to 1.
+fn flash_presence(age: f32) -> f32 {
+    // Fast at first, and then slower and slower.
+    let ease = |part: f32| 1.0 - (1.0 - part.clamp(0.0, 1.0)).powi(5);
+    ease(age / FLASH_IN) - ease((age - FLASH_STAY) / FLASH_OUT)
+}
+
+/// A sign for play with all sides alike, for a circle of this radius. The
+/// corners on the left are round, and the tip is nearly sharp.
 fn rounded_triangle(center: Pos2, radius: f32) -> Vec<Pos2> {
-    let round = 0.08 * radius;
-    let corners = [vec2(-0.34, -0.46), vec2(0.46, 0.0), vec2(-0.34, 0.46)];
-    // The directions between which the outline turns at each corner.
-    let slope = (0.8f32 / 0.46).atan();
-    let half = std::f32::consts::FRAC_PI_2;
-    let turns = [(-2.0 * half, -slope), (-slope, slope), (slope, 2.0 * half)];
-    let steps = 6;
+    use std::f32::consts::{FRAC_PI_3, PI};
+    // Where the corners are rounded from, by how much, and between which
+    // directions the outline turns there.
+    let corners = [
+        (vec2(-0.328, -0.444), 0.076, -PI, -FRAC_PI_3),
+        (vec2(0.55, 0.0), 0.015, -FRAC_PI_3, FRAC_PI_3),
+        (vec2(-0.328, 0.444), 0.076, FRAC_PI_3, PI),
+    ];
+    let steps = 8;
     let mut points = Vec::new();
-    for (corner, (from, to)) in corners.into_iter().zip(turns) {
+    for (corner, round, from, to) in corners {
         for step in 0..=steps {
             let angle = egui::lerp(from..=to, step as f32 / steps as f32);
-            points.push(center + corner * radius + round * Vec2::angled(angle));
+            points.push(center + (corner + round * Vec2::angled(angle)) * radius);
         }
     }
     points
@@ -1193,6 +1251,16 @@ mod tests {
         assert_eq!(clock(3_723_000_000_000), "1:02:03");
         assert_eq!(clock(-5), "0:00");
     }
+
+    #[test]
+    fn sign_pops_up_stays_and_goes() {
+        assert_eq!(flash_presence(0.0), 0.0);
+        assert!(flash_presence(0.05) > 0.4);
+        assert_eq!(flash_presence(0.5), 1.0);
+        assert!(flash_presence(FLASH_STAY + 0.05) < 0.5);
+        assert_eq!(flash_presence(FLASH_STAY + FLASH_OUT), 0.0);
+    }
+
     #[test]
     fn jumps_in_a_row_add_up() {
         let mut controls = Controls::default();

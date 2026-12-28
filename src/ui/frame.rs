@@ -1,5 +1,5 @@
-//! What Windows would draw around the window: the buttons at the top right, the
-//! strip to move the window by, and the edges that resize it.
+//! What Windows would draw around the window: the buttons at the top right, what
+//! moves the window, and the edges that resize it.
 
 use egui::{Color32, Id, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use winit::window::ResizeDirection;
@@ -19,17 +19,30 @@ const CLOSE: Color32 = Color32::from_rgb(0xe8, 0x11, 0x23);
 const GRIP: f32 = 5.0;
 const CORNER: f32 = 14.0;
 
-/// The top of the window moves it. What is drawn later lies above this.
-pub(super) fn move_area(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
+/// The empty parts of the window move it. What is drawn later lies above this.
+pub(super) fn body(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
+    let response = ui.interact(window, Id::unique("move body"), Sense::drag());
+    grab(&response, view, actions);
+    top(ui, window, view, actions);
+}
+
+/// Dragging this moves the window.
+pub(super) fn grab(area: &egui::Response, view: &View, actions: &mut Vec<Action>) {
+    if !view.is_fullscreen && area.drag_started_by(PointerButton::Primary) {
+        actions.push(Action::MoveWindow);
+    }
+}
+
+/// The top of the window also does what a title bar does with clicks.
+pub(super) fn top(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
     if view.is_fullscreen {
         return;
     }
     let area = window.with_max_y(window.top() + EDGE + HEIGHT);
     let response = ui.interact(area, Id::unique("move window"), Sense::click_and_drag());
+    grab(&response, view, actions);
     if response.double_clicked() {
         actions.push(Action::ToggleMaximize);
-    } else if response.drag_started_by(PointerButton::Primary) {
-        actions.push(Action::MoveWindow);
     } else if response.secondary_clicked()
         && let Some(pointer) = response.interact_pointer_pos()
     {
