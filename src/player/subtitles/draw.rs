@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
-use ass_tracer::{Frame, Renderer};
+use ass_tracer::{Frame, Renderer, StyleOverrides};
 use subtitle_tracer::{Item, Picture};
 
 use super::super::Shared;
@@ -86,11 +86,9 @@ struct Text {
     searched: usize,
     /// How many fonts the renderer has.
     given: usize,
-    renderer: Option<Renderer>,
-    size: (u32, u32),
-    covered: f32,
-    /// The lower margin of each style.
-    margins: Vec<i32>,
+    renderer: Renderer,
+    /// Whether the last picture is still to be seen.
+    is_shown: bool,
 }
 
 impl Artist {
@@ -98,8 +96,7 @@ impl Artist {
     fn clear(&mut self) -> Option<Overlay> {
         self.last = None;
         if let Some(text) = &mut self.text {
-            // It would not draw the same text again.
-            text.renderer = None;
+            text.is_shown = false;
         }
         self.finish(Vec::new())
     }
@@ -129,14 +126,14 @@ impl Artist {
             let mut fonts = Fonts::new(timeline.language.as_deref());
             timeline.fonts.drain(..).for_each(|font| fonts.add(font));
             fonts.add_for_styles(&timeline.script);
+            let mut renderer = Renderer::new(view.size.0, view.size.1);
+            renderer.set_default_font("Roboto");
             Text {
                 fonts,
                 searched: 0,
                 given: 0,
-                renderer: None,
-                size: (0, 0),
-                covered: 0.0,
-                margins: timeline.script.styles.iter().map(|s| s.margin_v).collect(),
+                renderer,
+                is_shown: false,
             }
         });
         let frame = text.draw(timeline, view)?;
@@ -172,41 +169,22 @@ impl Text {
             self.fonts.add_for_event(event);
         }
         self.searched = timeline.script.events.len();
-        let covered = if timeline.is_styled {
-            0.0
-        } else {
-            view.covered
-        };
-        // A renderer has one size, and leaves text that is visible in its
-        // place even if the margins change.
-        if self.size != view.size || self.covered != covered {
-            self.renderer = None;
-            self.size = view.size;
-            self.covered = covered;
-        }
-        if self.renderer.is_none() {
-            self.given = 0;
-            let height = timeline.script.info.play_res().1 as f32;
-            let part = covered / view.size.1.max(1) as f32;
-            for (style, &margin) in timeline.script.styles.iter_mut().zip(&self.margins) {
-                style.margin_v = if part > 0.0 {
-                    margin.max(((part + 0.01) * height) as i32)
-                } else {
-                    margin
-                };
-            }
-        }
-        let renderer = self
-            .renderer
-            .get_or_insert_with(|| Renderer::new(view.size.0, view.size.1));
-        if self.given == 0 {
-            renderer.set_default_font("Roboto");
-        }
         for font in &self.fonts.data[self.given..] {
-            renderer.add_font(font);
+            self.renderer.add_font(font);
         }
         self.given = self.fonts.data.len();
-        renderer.render_if_changed(&timeline.script, view.time / 1_000_000)
+        self.renderer.set_size(view.size.0, view.size.1);
+        self.renderer.set_overrides(StyleOverrides {
+            raised: f64::from(view.covered / view.size.1.max(1) as f32).min(1.0),
+            ..StyleOverrides::default()
+        });
+        let time = view.time / 1_000_000;
+        if std::mem::replace(&mut self.is_shown, true) {
+            self.renderer.render_if_changed(&timeline.script, time)
+        } else {
+            // It may be the same as before it was hidden.
+            Some(self.renderer.render(&timeline.script, time))
+        }
     }
 }
 
@@ -433,6 +411,8 @@ impl PictureCursor {
 
 #[cfg(test)]
 mod tests {
+    use ass_tracer::Script;
+
     use super::*;
 
     fn view(size: (u32, u32), border: (f32, f32)) -> SubtitleView {
@@ -457,6 +437,47 @@ mod tests {
     fn close(place: [f32; 4], expected: [f32; 4]) {
         let mut pairs = place.iter().zip(expected);
         assert!(pairs.all(|(a, b)| (a - b).abs() < 1e-4), "{place:?}");
+    }
+
+    #[test]
+    fn keeps_text_above_the_controls() {
+        let mut timeline = Timeline::default();
+        let script = "[Script Info]\nPlayResX: 640\nPlayResY: 360\n[Events]\n\
+            Dialogue: 0,0:00:00.00,0:01:00.00,Default,,0,0,0,,Whiplash\n";
+        timeline.start_script(Script::parse(script.as_bytes()));
+        let mut artist = Artist::default();
+        let mut draw = |view: SubtitleView| artist.draw(&mut timeline, view, &mut Vec::new());
+        let bottom = |overlay: Option<Overlay>| {
+            let place = overlay.unwrap().parts[0].place;
+            place[1] + place[3]
+        };
+        let low = view((640, 360), (0.0, 0.0));
+        let high = SubtitleView {
+            covered: 72.0,
+            ..low
+        };
+        let first = bottom(draw(low));
+        assert!(first > 0.85, "{first}");
+        assert!(draw(low).is_none());
+        let raised = bottom(draw(high));
+        assert!(raised < 0.8, "{raised}");
+        assert_eq!(bottom(draw(low)), first);
+        // Another size of the window.
+        let larger = bottom(draw(view((1280, 720), (0.0, 0.0))));
+        assert!((larger - first).abs() < 0.01, "{larger}");
+    }
+
+    #[test]
+    fn shows_the_same_text_again() {
+        let mut timeline = Timeline::default();
+        let script = "[Events]\nDialogue: 0,0:00:00.00,0:01:00.00,Default,,0,0,0,,Calypso\n";
+        timeline.start_script(Script::parse(script.as_bytes()));
+        let mut artist = Artist::default();
+        let view = view((640, 360), (0.0, 0.0));
+        let first = artist.draw(&mut timeline, view, &mut Vec::new()).unwrap();
+        assert!(artist.clear().unwrap().parts.is_empty());
+        let second = artist.draw(&mut timeline, view, &mut Vec::new()).unwrap();
+        assert_eq!(first.parts[0].place, second.parts[0].place);
     }
 
     #[test]

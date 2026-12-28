@@ -159,7 +159,7 @@ dependencies = [
 [[package]]
 name = "ass-tracer"
 version = "0.1.0"
-source = "git+https://github.com/Xzpy909/ass-tracer?rev=2203c1961d6c8340bdc7ba3efaf18b78bd0b7633#2203c1961d6c8340bdc7ba3efaf18b78bd0b7633"
+source = "git+https://github.com/Xzpy909/ass-tracer?rev=17619462adad8061d2ec0a1e3bb4cfaa98df205b#17619462adad8061d2ec0a1e3bb4cfaa98df205b"
 
 [[package]]
 name = "atomic-waker"
