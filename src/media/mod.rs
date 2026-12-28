@@ -4,12 +4,15 @@ mod audio;
 mod mix;
 mod profile;
 mod source;
+mod subtitle;
 mod video;
 
 pub use audio::{AudioDecoder, Sound};
 pub use mix::{Mixer, Resampler, Speaker};
 pub use profile::profile;
+pub(crate) use source::subtitle_name;
 pub use source::{Source, SourceError};
+pub use subtitle::SubtitleDecoder;
 pub use video::{Picture, Plane, Samples, VideoDecoder};
 
 use std::any::Any;
@@ -30,10 +33,34 @@ pub struct Stream {
     pub language: Option<String>,
     pub title: Option<String>,
     pub is_default: bool,
+    /// Whether these are subtitles for the parts in another language only.
+    pub is_forced: bool,
     pub video: Option<VideoFormat>,
     pub audio: Option<AudioFormat>,
+    /// Which captions can be inside of the pictures. Nothing tells whether
+    /// there are any.
+    pub captions: Option<subtitle_tracer::Format>,
     /// Why the container reader cannot give the packets of this stream.
     pub blocked: Option<String>,
+}
+
+impl Stream {
+    /// Language, title, codec and channels.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        parts.extend(self.language.clone());
+        parts.extend(self.title.clone());
+        parts.push(self.codec_name.clone());
+        parts.extend(self.audio.as_ref().map(|audio| match audio.channels {
+            1 => "mono".into(),
+            2 => "stereo".into(),
+            channels => format!("{channels} channels"),
+        }));
+        if self.is_forced {
+            parts.push("forced".into());
+        }
+        parts.join(", ")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +84,8 @@ pub enum Codec {
     Flac,
     Mp3,
     Ass,
+    /// Any other subtitles that `subtitle-tracer` reads.
+    Subtitle(subtitle_tracer::Format),
     Pcm(PcmFormat),
     /// There is no tracer for it.
     Other,
@@ -75,6 +104,7 @@ impl Codec {
             Codec::Flac => "flac-tracer",
             Codec::Mp3 => "mp3-tracer",
             Codec::Ass => "ass-tracer",
+            Codec::Subtitle(_) => "subtitle-tracer",
             Codec::Pcm(_) | Codec::Other => return None,
         })
     }
@@ -101,6 +131,18 @@ pub struct VideoFormat {
     /// How long a picture is shown, in nanoseconds, if all take the same time.
     pub frame_duration: Option<i64>,
     pub color: Color,
+}
+
+impl VideoFormat {
+    /// Width and height as shown, with square pixels.
+    pub fn shown_size(&self) -> (u32, u32) {
+        let width = (self.width as f32 * self.pixel_aspect).round() as u32;
+        if self.rotation / 90 % 2 == 1 {
+            (self.height, width)
+        } else {
+            (width, self.height)
+        }
+    }
 }
 
 /// What the container says about the sound.
@@ -165,6 +207,8 @@ pub struct Packet {
     pub shown: Range<i64>,
     /// How much of the end of the sound is not meant to be heard.
     pub trim_end: i64,
+    /// More data that the container keeps apart, which WebVTT uses.
+    pub addition: Option<Vec<u8>>,
     pub data: Vec<u8>,
 }
 
@@ -228,7 +272,7 @@ pub fn obstacle(stream: &Stream) -> Option<Trouble> {
         (StreamKind::Video | StreamKind::Audio, Codec::Other | Codec::Ass) => {
             no_tracer("there is no tracer for this codec")
         }
-        (StreamKind::Subtitle, codec) if codec != Codec::Ass => {
+        (StreamKind::Subtitle, codec) if !matches!(codec, Codec::Ass | Codec::Subtitle(_)) => {
             no_tracer("there is no tracer for these subtitles")
         }
         _ => None,

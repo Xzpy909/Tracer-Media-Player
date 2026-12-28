@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use super::{Lane, SECOND, Shared, Shown, State, TIMES_KEPT};
 use crate::gaps::{Gap, GapKind};
-use crate::media::{Packet, Picture, Trouble, TroubleKind, VideoDecoder};
+use crate::media::{Packet, Picture, SubtitleDecoder, Trouble, TroubleKind, VideoDecoder};
+use subtitle_tracer::Item;
 
 /// Pictures to have ready.
 const PICTURES_AHEAD: usize = 6;
@@ -24,6 +25,9 @@ struct Times {
 struct Work<'a> {
     shared: &'a Shared,
     decoder: Option<VideoDecoder>,
+    /// Finds out which captions there are.
+    captions: Option<SubtitleDecoder>,
+    stream: usize,
     generation: u64,
     target: i64,
     times: HashMap<i64, Times>,
@@ -63,6 +67,8 @@ pub(super) fn decode(shared: &Shared) {
     let mut work = Work {
         shared,
         decoder,
+        captions: SubtitleDecoder::for_captions(&stream),
+        stream: stream.index,
         generation: 0,
         target: 0,
         times: HashMap::new(),
@@ -107,14 +113,45 @@ impl Work<'_> {
                 if let Some(decoder) = &mut self.decoder {
                     decoder.reset();
                 }
+                if let Some(captions) = &mut self.captions {
+                    captions.reset();
+                }
                 continue;
             }
             let packet = state.video.packets.pop_front();
             drop(state);
             self.shared.changed.notify_all();
             match packet {
-                Some(packet) => self.take(packet),
+                Some(packet) => {
+                    self.find_captions(&packet);
+                    self.take(packet);
+                }
                 None => self.finish(),
+            }
+        }
+    }
+
+    /// Looks for captions, so that they can be chosen. They are read again
+    /// for that, because their time has nothing to do with that of the pictures
+    /// around them.
+    fn find_captions(&mut self, packet: &Packet) {
+        let Some(captions) = &mut self.captions else {
+            return;
+        };
+        let time = packet.time.unwrap_or(self.next_time);
+        if captions.decode(packet, time).is_err() {
+            self.captions = None;
+            return;
+        }
+        while let Some(item) = captions.next_item() {
+            if let Item::Screen(screen) = item
+                && !screen.cues.is_empty()
+                && self
+                    .shared
+                    .subtitles
+                    .add_channel(self.stream, screen.channel)
+            {
+                (self.shared.wake)();
             }
         }
     }

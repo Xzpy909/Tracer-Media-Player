@@ -1,16 +1,17 @@
 //! Plays a file in time.
 //!
 //! Three threads work for the player: one reads the file, one decodes the
-//! pictures and one the sound. Short queues join them. A jump raises the
+//! pictures and one the sound. Subtitles have two of their own. Short queues join them. A jump raises the
 //! generation, empties the queues and makes each thread start again.
 
 mod clock;
 mod output;
 mod sound;
+mod subtitles;
 mod video;
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -20,6 +21,9 @@ use crate::gaps::{Gap, GapLog};
 use crate::media::{Packet, Picture, Source, SourceError, Stream, StreamKind, obstacle};
 use clock::Clock;
 use output::Output;
+pub use subtitles::{
+    Overlay, OverlayPart, SubtitleId, SubtitleTrack, SubtitleView, is_subtitle_name,
+};
 
 const SECOND: i64 = 1_000_000_000;
 
@@ -79,6 +83,7 @@ struct Shared {
     /// Tells all threads that something changed.
     changed: Condvar,
     output: Arc<output::Shared>,
+    subtitles: subtitles::Shared,
     /// Tells the window that there is something new to see.
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -186,6 +191,7 @@ impl Player {
             }),
             changed: Condvar::new(),
             output: output.shared.clone(),
+            subtitles: subtitles::Shared::new(path, &streams),
             wake: Box::new(wake),
         });
         let spawn = |name: &str, work: Box<dyn FnOnce(&Shared) + Send>| {
@@ -199,7 +205,14 @@ impl Player {
             spawn("read", Box::new(move |shared| read(shared, source)))?,
             spawn("video", Box::new(video::decode))?,
             spawn("sound", Box::new(sound::decode))?,
+            spawn("subtitles", Box::new(subtitles::read))?,
         ];
+        // Closing does not wait for these, which can be busy for a moment.
+        spawn("draw subtitles", Box::new(subtitles::draw))?;
+        spawn(
+            "subtitle files",
+            Box::new(|shared| shared.find_subtitle_files()),
+        )?;
         let mut player = Player {
             shared,
             output,
@@ -297,6 +310,7 @@ impl Player {
         drop(queue);
         drop(state);
         self.wants_picture = true;
+        self.shared.subtitles.jump(time);
         self.shared.changed.notify_all();
         self.output.shared.notify();
     }
@@ -320,6 +334,43 @@ impl Player {
             let time = self.position();
             self.jump(time, |state| state.audio.stream = Some(stream));
         }
+    }
+
+    /// The subtitles that can be chosen, and those that no tracer can read.
+    pub fn subtitle_tracks(&self) -> Vec<SubtitleTrack> {
+        self.shared.subtitles.tracks()
+    }
+
+    /// The subtitles that are shown.
+    pub fn subtitles(&self) -> Option<SubtitleId> {
+        self.shared.subtitles.selected()
+    }
+
+    /// The subtitles that were chosen last, even if they are off.
+    pub fn last_subtitles(&self) -> Option<SubtitleId> {
+        self.shared.subtitles.last()
+    }
+
+    /// Shows other subtitles, or none.
+    pub fn select_subtitles(&mut self, id: Option<SubtitleId>) {
+        self.shared.subtitles.select(id);
+    }
+
+    /// Reads a file with subtitles, and shows them when they are ready.
+    pub fn add_subtitles(&mut self, file: PathBuf) {
+        let shared = self.shared.clone();
+        thread::spawn(move || shared.add_subtitle_files(&[file], true));
+    }
+
+    /// Tells how the video is shown, and gives the newest subtitles for it, with
+    /// a number that changes with them.
+    pub fn look_at_subtitles(&self, mut view: SubtitleView) -> (Arc<Overlay>, u64) {
+        view.time = match &self.current {
+            Some(shown) => shown.time,
+            None => self.position(),
+        };
+        self.shared.subtitles.look(view);
+        self.shared.subtitles.overlay()
     }
 
     /// Whether everything was played.
@@ -436,6 +487,7 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.shared.lock().is_closing = true;
         self.shared.changed.notify_all();
+        self.shared.subtitles.close();
         self.output.shared.notify();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
