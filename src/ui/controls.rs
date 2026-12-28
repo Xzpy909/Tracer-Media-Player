@@ -35,6 +35,8 @@ pub(super) const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x2b);
 const HEIGHT: f32 = 48.0;
 /// How much wider the volume button gets for its slider.
 const VOLUME_SLIDER: f32 = 72.0;
+/// How long the seek bar takes to grow under the mouse, in seconds.
+const SEEK_GROW: f32 = 0.15;
 /// How long the playhead tells how far the keyboard has jumped.
 const SKIP_SHOWN: Duration = Duration::from_millis(900);
 /// How long the sign for play or pause in the middle takes to appear, when it
@@ -123,6 +125,8 @@ pub struct Controls {
     drag: Option<i64>,
     /// The last time that dragging has jumped to.
     reached: Option<i64>,
+    /// Where the mouse was last on the seek bar.
+    hover: f32,
     skip: Option<Skip>,
     /// Whether it plays since the last change, and when that was.
     flash: Option<(bool, Instant)>,
@@ -513,7 +517,9 @@ impl Controls {
         }
         let (left, right) = (window.left() + EDGE, window.right() - EDGE);
         let area = Rect::from_min_max(pos2(left, y - 10.0), pos2(right, y + 10.0));
-        let response = ui.interact(area, Id::unique("seek"), Sense::click_and_drag());
+        let response = ui
+            .interact(area, Id::unique("seek"), Sense::click_and_drag())
+            .on_hover_and_drag_cursor(egui::CursorIcon::PointingHand);
         let time_at = |x: f32| {
             let part = ((x - left) / (right - left)).clamp(0.0, 1.0);
             (f64::from(part) * duration as f64) as i64
@@ -532,7 +538,13 @@ impl Controls {
             actions.push(Action::Seek(time));
         }
         let is_active = response.hovered() || self.drag.is_some();
-        let height = if is_active { 6.0 } else { 4.0 };
+        // The bar and its dot grow under the mouse.
+        let part = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("grow"), is_active, SEEK_GROW);
+        let growth = egui::emath::easing::cubic_out(part);
+        let label_opacity = egui::emath::easing::quadratic_out(part);
+        let height = egui::lerp(4.0..=6.0, growth);
         let line = Rect::from_center_size(area.center(), vec2(area.width(), height));
         let position = self.drag.unwrap_or_else(|| player.position());
         let part = (position as f64 / duration as f64).clamp(0.0, 1.0) as f32;
@@ -566,25 +578,29 @@ impl Controls {
                 }
             }
         }
-        let radius = if is_active { 8.0 } else { 6.0 };
+        let radius = egui::lerp(6.0..=10.0, growth);
         self.playhead(ui, window, pos2(end, y), radius);
         if let Some(pointer) = response.hover_pos() {
-            let label = clock(time_at(pointer.x));
-            let place = Rect::from_center_size(pos2(pointer.x, y - 28.0), vec2(64.0, 24.0));
+            self.hover = pointer.x;
+        }
+        if label_opacity > 0.0 {
+            // It fades where the mouse was last.
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(label_opacity);
+            let label = clock(time_at(self.hover));
+            let place = Rect::from_center_size(pos2(self.hover, y - 28.0), vec2(64.0, 24.0));
             let inside = pos2(left + 32.0, 0.0)..=pos2(right - 32.0, 0.0);
             let x = place
                 .center()
                 .x
                 .clamp(inside.start().x, inside.end().x.max(inside.start().x));
             let place = Rect::from_center_size(pos2(x, y - 28.0), place.size());
-            ui.painter()
-                .rect_filled(place, 12.0, Color32::from_black_alpha(170));
-            text(
-                ui,
+            painter.rect_filled(place, 12.0, Color32::from_black_alpha(170));
+            painter.text(
                 place.center(),
                 Align2::CENTER_CENTER,
                 &label,
-                13.0,
+                FontId::proportional(13.0),
                 Color32::WHITE,
             );
         }
