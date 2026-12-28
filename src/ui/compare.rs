@@ -9,6 +9,7 @@ use std::thread;
 use egui::{Align2, Color32, FontId, Rect, Ui, pos2, vec2};
 
 use super::controls::{Action, CREAM, EDGE, FAINT, WARNING, layout_line, text, word_button};
+use super::frame;
 use crate::compare::{
     Difference, Outcome, Settings, Summary, Verdict, compare, difference, difference_picture,
     find_ffmpeg, reference,
@@ -262,7 +263,7 @@ impl Comparison {
         }
 
         let bar = Rect::from_min_size(
-            window.min + vec2(EDGE, EDGE + 32.0),
+            window.min + vec2(EDGE, frame::BELOW),
             vec2(window.width() - 2.0 * EDGE, 112.0),
         );
         ui.interact(bar, egui::Id::unique("compare bar"), egui::Sense::click());

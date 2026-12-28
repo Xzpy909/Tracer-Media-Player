@@ -11,6 +11,7 @@ use egui::{Color32, Id, Rect, RichText, Sense, Ui, vec2};
 use super::controls::{
     Action, CREAM, DARK, EDGE, FAINT, HOVER, VIDEO, WARNING, clock, word_button,
 };
+use super::frame;
 use crate::check::check_while;
 use crate::folder::{FolderReport, find_videos};
 
@@ -87,12 +88,12 @@ impl FolderCheck {
             ui.label(RichText::new(words).size(size).color(color));
         };
         let name = self.folder.file_name().unwrap_or(self.folder.as_os_str());
-        words(
-            ui,
-            format!("Gaps in {}", name.to_string_lossy()),
-            22.0,
-            CREAM,
-        );
+        let title = RichText::new(format!("Gaps in {}", name.to_string_lossy()));
+        ui.scope(|ui| {
+            // The buttons of the window are next to it.
+            ui.set_max_width(inside.width() - frame::BUTTONS);
+            ui.add(egui::Label::new(title.size(22.0).color(CREAM)).truncate());
+        });
         let done = match (&progress.error, progress.total) {
             (Some(error), _) => format!("The folder cannot be opened: {error}"),
             (None, None) => "Looking for videos".into(),

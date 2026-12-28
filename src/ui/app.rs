@@ -5,15 +5,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, StartCause, WindowEvent};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use winit::event::{DeviceId, ElementState, KeyEvent, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
 
 use super::compare::{Comparison, Look};
 use super::controls::{Action, Controls, View};
 use super::folder::FolderCheck;
+use super::frame::edge_at;
 use super::video::{VideoRenderer, shape_of};
 use crate::media::StreamKind;
 use crate::player::Player;
@@ -40,6 +41,8 @@ enum Message {
     Wake,
     /// A file, or a folder to check.
     Open(PathBuf),
+    /// The window should close.
+    Close,
 }
 
 /// Opens the window, and returns when it is closed.
@@ -95,6 +98,8 @@ struct Open {
     /// When to draw again.
     next_draw: Option<Instant>,
     is_cursor_shown: bool,
+    /// The edge of the window under the mouse.
+    edge: Option<ResizeDirection>,
     has_more_fonts: bool,
 }
 
@@ -162,6 +167,14 @@ impl Graphics {
     }
 }
 
+impl App {
+    fn close(&mut self, events: &ActiveEventLoop) {
+        events.exit();
+        // Stops the sound at once.
+        self.open = None;
+    }
+}
+
 impl ApplicationHandler<Message> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.open.is_some() {
@@ -187,22 +200,19 @@ impl ApplicationHandler<Message> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, message: Message) {
+    fn user_event(&mut self, events: &ActiveEventLoop, message: Message) {
         let Some(open) = &mut self.open else { return };
         match message {
             Message::Wake => open.wake(),
             Message::Open(path) => open.open_path(&path, 0, true),
+            Message::Close => self.close(events),
         }
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(open) = &mut self.open else { return };
         match event {
-            WindowEvent::CloseRequested => {
-                events.exit();
-                // Stops the sound at once.
-                self.open = None;
-            }
+            WindowEvent::CloseRequested => self.close(events),
             WindowEvent::RedrawRequested => open.draw(events),
             event => open.handle(event),
         }
@@ -223,7 +233,14 @@ impl Open {
             .with_title("Tracer Player")
             .with_inner_size(LogicalSize::new(1120.0, 630.0))
             .with_min_inner_size(LogicalSize::new(420.0, 260.0))
+            // The controls draw what Windows would put around it.
+            .with_decorations(false)
             .with_visible(false);
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_undecorated_shadow(true)
+        };
         let window = Arc::new(events.create_window(attributes)?);
         let graphics = Graphics::new(&window)?;
         let context = egui::Context::default();
@@ -266,6 +283,7 @@ impl Open {
             active: Instant::now(),
             next_draw: None,
             is_cursor_shown: true,
+            edge: None,
             has_more_fonts: false,
         })
     }
@@ -477,9 +495,63 @@ impl Open {
             WindowEvent::CursorLeft { .. } => self.active = Instant::now() - CONTROLS_STAY,
             _ => {}
         }
+        if self.handle_edge(&event) {
+            return;
+        }
         let response = self.egui.on_window_event(&self.window, &event);
         if response.repaint || matches!(event, WindowEvent::Resized(_)) {
             self.window.request_redraw();
+        }
+    }
+
+    /// Resizes the window by its edges. Returns whether the controls should not
+    /// see the event.
+    fn handle_edge(&mut self, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let is_fixed = self.window.fullscreen().is_some() || self.window.is_maximized();
+                // Dragging something to the edge is not about the window.
+                let is_busy = self.egui.egui_ctx().input(|input| input.pointer.any_down());
+                let size = self.window.inner_size();
+                let edge = edge_at(
+                    position.x,
+                    position.y,
+                    size.width,
+                    size.height,
+                    self.window.scale_factor(),
+                );
+                let edge = edge.filter(|_| !is_fixed && !is_busy);
+                if edge == self.edge {
+                    return edge.is_some();
+                }
+                let was_inside = self.edge.is_none();
+                self.edge = edge;
+                self.window
+                    .set_cursor(edge.map_or(CursorIcon::Default, CursorIcon::from));
+                if edge.is_some() && was_inside {
+                    // To the controls, the mouse has left.
+                    let device_id = DeviceId::dummy();
+                    let left = WindowEvent::CursorLeft { device_id };
+                    let _ = self.egui.on_window_event(&self.window, &left);
+                }
+                self.window.request_redraw();
+                edge.is_some()
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.edge = None;
+                false
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let Some(edge) = self.edge else { return false };
+                // Not every system can do this, and then nothing happens.
+                let _ = self.window.drag_resize_window(edge);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -558,6 +630,7 @@ impl Open {
                     } else {
                         player.play()
                     }
+                    self.controls.flash(player.is_playing());
                 }
             }
             Action::Seek(time) => self.player.iter_mut().for_each(|player| player.seek(time)),
@@ -576,8 +649,30 @@ impl Open {
             }
             Action::ToggleFullscreen => {
                 let is_on = self.window.fullscreen().is_some();
+                // Without decorations, winit leaves the taskbar free if the
+                // window was maximized. In full screen they are not drawn.
+                self.window.set_decorations(!is_on);
                 self.window
                     .set_fullscreen((!is_on).then_some(Fullscreen::Borderless(None)));
+            }
+            Action::Minimize => self.window.set_minimized(true),
+            Action::ToggleMaximize => self.window.set_maximized(!self.window.is_maximized()),
+            Action::CloseWindow => {
+                let _ = self.proxy.send_event(Message::Close);
+            }
+            Action::MoveWindow => {
+                let _ = self.window.drag_window();
+                // Not every system tells when the button is released after this.
+                let release = WindowEvent::MouseInput {
+                    device_id: DeviceId::dummy(),
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                };
+                let _ = self.egui.on_window_event(&self.window, &release);
+            }
+            Action::WindowMenu(place) => {
+                self.window
+                    .show_window_menu(LogicalPosition::new(place.x, place.y));
             }
             Action::TogglePanel => self.is_panel_open = !self.is_panel_open,
             Action::Audio(index) => {
@@ -716,6 +811,7 @@ impl Open {
             volume: self.volume,
             is_muted: self.is_muted,
             is_fullscreen: self.window.fullscreen().is_some(),
+            is_maximized: self.window.is_maximized(),
             is_panel_open: self.is_panel_open,
             opacity,
             error: self.error.as_deref(),

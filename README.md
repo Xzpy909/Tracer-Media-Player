@@ -50,7 +50,7 @@ else from `PATH`. The variable `TRACER_FFMPEG` can name another one.
 | `,` and `.` | One picture back or forward, while paused |
 | 0 to 9 | Go to 0 to 90 % |
 | ↑, ↓, M | Louder, quieter, mute |
-| F, double click | Full screen |
+| F, double click | Full screen, without pausing |
 | Ctrl+I | Which tracer does what, how long pictures take, and the gaps |
 | Ctrl+D | Compare with FFmpeg |
 | N, P | Next or previous difference, while comparing |
