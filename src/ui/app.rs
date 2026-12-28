@@ -258,12 +258,9 @@ impl Open {
             // The controls draw what Windows would put around it.
             .with_decorations(false)
             .with_visible(false);
-        #[cfg(windows)]
-        let attributes = {
-            use winit::platform::windows::WindowAttributesExtWindows;
-            attributes.with_undecorated_shadow(true)
-        };
         let window = Arc::new(events.create_window(attributes)?);
+        #[cfg(windows)]
+        add_shadow(&window);
         let graphics = Graphics::new(&window)?;
         let context = egui::Context::default();
         let egui = egui_winit::State::new(
@@ -1207,6 +1204,29 @@ impl Open {
         }
         waited
     }
+}
+
+/// Lets Windows draw the shadow of a window that has no frame.
+///
+/// The shadow of winit takes a row of pixels at the top. Windows then squeezes
+/// the picture into what is left, and nothing in the window is sharp.
+#[cfg(windows)]
+fn add_shadow(window: &Window) {
+    use windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+    use windows_sys::Win32::UI::Controls::MARGINS;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|it| it.as_raw()) else {
+        return;
+    };
+    // Windows draws the shadow for any frame. This one is below the picture.
+    let margins = MARGINS {
+        cxLeftWidth: 0,
+        cxRightWidth: 0,
+        cyTopHeight: 1,
+        cyBottomHeight: 0,
+    };
+    // Without it, only the shadow is missing.
+    unsafe { DwmExtendFrameIntoClientArea(handle.hwnd.get() as _, &margins) };
 }
 
 fn waker(proxy: &EventLoopProxy<Message>) -> impl Fn() + Send + Sync + 'static {
