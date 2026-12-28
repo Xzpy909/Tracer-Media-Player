@@ -377,8 +377,9 @@ fn convert_settings(picture: &Picture, container: Color) -> ConvertSettings {
         }
     };
     let direction = |shift: u8, is_at_edge: bool| {
-        let factor = 1.0 / f32::from(1u8 << shift);
-        (factor, if shift == 0 || is_at_edge { 0.0 } else { -0.5 })
+        let count = f32::from(1u8 << shift);
+        let offset = if is_at_edge { 0.0 } else { (1.0 - count) / 2.0 };
+        (1.0 / count, offset)
     };
     let (x_factor, x_offset) = direction(picture.chroma_shift.0, picture.is_chroma_at_edge.0);
     let (y_place, y_shift) = direction(picture.chroma_shift.1, picture.is_chroma_at_edge.1);

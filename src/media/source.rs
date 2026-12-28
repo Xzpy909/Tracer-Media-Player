@@ -12,8 +12,9 @@ use mkv_tracer::{MkvFile, TrackKind as MkvKind};
 use mp4_tracer::{Codec as Mp4Codec, FourCc, TrackKind as Mp4Kind};
 use subtitle_tracer::Format;
 
+use super::older::{Header, codec_in_mp4, config_in_mp4, older_name};
 use super::{
-    ALWAYS, AudioFormat, Codec, Color, Packet, PcmFormat, Stream, StreamKind, VideoFormat,
+    ALWAYS, AudioFormat, Codec, Coding, Color, Packet, PcmFormat, Stream, StreamKind, VideoFormat,
 };
 
 /// An open file.
@@ -221,7 +222,15 @@ impl Source {
 
     /// Goes to the last place at or before a time where decoding can start.
     pub fn seek(&mut self, time: i64) -> Result<(), SourceError> {
-        let time = time.max(0);
+        // If the time of a key frame only tells when to decode it, others that
+        // are shown before it have later ones, and they need what came before it.
+        const B_PICTURES: i64 = 130_000_000;
+        let has_decoding_times = |&index: &usize| {
+            let video = self.streams[index].video.as_ref();
+            video.is_some_and(|video| video.coding.has_decoding_times)
+        };
+        let is_early = self.selected.iter().any(has_decoding_times);
+        let time = (time - if is_early { B_PICTURES } else { 0 }).max(0);
         match &mut self.reader {
             Reader::Mkv(file) => {
                 // Pictures are the ones that cannot start anywhere.
@@ -359,16 +368,19 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
             is_big_endian,
         })
     };
+    let private = track.codec_private.as_deref().unwrap_or_default();
+    let header = Header::in_matroska(&track.codec_id, private);
+    let fourcc = header.as_ref().map(|header| header.fourcc);
+    let older = video_tracer::Codec::from_matroska(&track.codec_id)
+        .or_else(|| video_tracer::Codec::from_fourcc(fourcc?));
+    let unknown = fourcc.map(|fourcc| FourCc(fourcc).to_string());
     let (codec, name) = match track.codec_id.as_str() {
         "V_MPEG4/ISO/AVC" => (Codec::H264, "H.264"),
         "V_MPEGH/ISO/HEVC" => (Codec::Hevc, "HEVC"),
         "V_AV1" => (Codec::Av1, "AV1"),
         "V_VP8" => (Codec::Vp8, "VP8"),
         "V_VP9" => (Codec::Vp9, "VP9"),
-        "V_PRORES" => (Codec::Other, "ProRes"),
-        "V_MPEG1" => (Codec::Other, "MPEG-1 video"),
-        "V_MPEG2" => (Codec::Other, "MPEG-2 video"),
-        id if id.starts_with("V_MPEG4/ISO/") => (Codec::Other, "MPEG-4 Part 2"),
+        "V_MPEG1" => (Codec::Older(video_tracer::Codec::Mpeg2), "MPEG-1 video"),
         id if id.starts_with("A_AAC") => (Codec::Aac, "AAC"),
         "A_OPUS" => (Codec::Opus, "Opus"),
         "A_FLAC" => (Codec::Flac, "FLAC"),
@@ -382,9 +394,10 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         "A_TRUEHD" => (Codec::Other, "TrueHD"),
         "A_VORBIS" => (Codec::Other, "Vorbis"),
         "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA" => (Codec::Ass, "ASS"),
-        id => match subtitles {
-            Some(format) => (Codec::Subtitle(format), subtitle_name(format)),
-            None => (Codec::Other, id),
+        id => match (subtitles, older) {
+            (Some(format), _) => (Codec::Subtitle(format), subtitle_name(format)),
+            (_, Some(codec)) => (Codec::Older(codec), older_name(codec, fourcc)),
+            _ => (Codec::Other, unknown.as_deref().unwrap_or(id)),
         },
     };
     Stream {
@@ -392,7 +405,10 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         kind,
         codec,
         codec_name: name.to_owned(),
-        config: track.codec_private.clone(),
+        config: match &header {
+            Some(header) => header.config.clone(),
+            None => track.codec_private.clone(),
+        },
         language: known_language(&track.language),
         title: track.name.clone(),
         is_default: track.is_default && track.is_enabled,
@@ -401,7 +417,7 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         video: track
             .video
             .as_ref()
-            .map(|video| mkv_video(video, track.default_duration)),
+            .map(|video| mkv_video(video, track.default_duration, header.as_ref())),
         audio: audio.map(|audio| AudioFormat {
             sample_rate: audio.sample_rate as u32,
             channels: audio.channels as u32,
@@ -412,7 +428,11 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
     }
 }
 
-fn mkv_video(video: &mkv_tracer::Video, frame_duration: Option<i64>) -> VideoFormat {
+fn mkv_video(
+    video: &mkv_tracer::Video,
+    frame_duration: Option<i64>,
+    header: Option<&Header>,
+) -> VideoFormat {
     let crop = &video.crop;
     let width = video.pixel_width.saturating_sub(crop.left + crop.right);
     let height = video.pixel_height.saturating_sub(crop.top + crop.bottom);
@@ -452,6 +472,13 @@ fn mkv_video(video: &mkv_tracer::Video, frame_duration: Option<i64>) -> VideoFor
         rotation: (-roll).rem_euclid(360.0).round() as u32 % 360,
         frame_duration: frame_duration.filter(|&d| d > 0),
         color,
+        coding: Coding {
+            width: video.pixel_width as u32,
+            height: video.pixel_height as u32,
+            fourcc: header.map(|header| header.fourcc),
+            bits_per_pixel: header.and_then(|header| header.bits_per_pixel),
+            has_decoding_times: header.is_some_and(|header| header.has_decoding_times),
+        },
     }
 }
 
@@ -468,6 +495,10 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
     let audio = description.and_then(|description| description.audio());
     let pcm = audio.and_then(|audio| audio.pcm);
     let format = description.map_or_else(String::new, |d| d.format().to_string());
+    let fourcc = description.map(|description| description.format().0);
+    let older = description
+        .filter(|_| kind == StreamKind::Video)
+        .and_then(codec_in_mp4);
     let (codec, name) = match description.map(|description| description.codec()) {
         Some(Mp4Codec::H264) => (Codec::H264, "H.264"),
         Some(Mp4Codec::Hevc) => (Codec::Hevc, "HEVC"),
@@ -490,17 +521,16 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
             }
             None => (Codec::Other, "PCM"),
         },
-        Some(Mp4Codec::ProRes) => (Codec::Other, "ProRes"),
-        Some(Mp4Codec::Mpeg4Video) => (Codec::Other, "MPEG-4 Part 2"),
-        Some(Mp4Codec::Mpeg2Video) => (Codec::Other, "MPEG-2 video"),
+        Some(Mp4Codec::Mpeg1Video) => (Codec::Older(video_tracer::Codec::Mpeg2), "MPEG-1 video"),
         Some(Mp4Codec::Ac3) => (Codec::Other, "AC-3"),
         Some(Mp4Codec::Eac3) => (Codec::Other, "E-AC-3"),
         Some(Mp4Codec::Dts) => (Codec::Other, "DTS"),
         Some(Mp4Codec::Alac) => (Codec::Other, "ALAC"),
         Some(Mp4Codec::Vorbis) => (Codec::Other, "Vorbis"),
-        _ => match subtitles {
-            Some(format) => (Codec::Subtitle(format), subtitle_name(format)),
-            None => (Codec::Other, format.as_str()),
+        _ => match (subtitles, older) {
+            (Some(format), _) => (Codec::Subtitle(format), subtitle_name(format)),
+            (_, Some(codec)) => (Codec::Older(codec), older_name(codec, fourcc)),
+            _ => (Codec::Other, format.as_str()),
         },
     };
     let colr = description.and_then(|description| description.extension(FourCc(*b"colr")));
@@ -514,12 +544,13 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
         kind,
         codec,
         codec_name: name.to_owned(),
-        config: description
-            .and_then(|description| match subtitles {
-                Some(Format::WebVttMp4) => description.extension(FourCc(*b"vttC")),
-                _ => description.config(),
-            })
-            .map(<[u8]>::to_vec),
+        config: description.and_then(|description| match (subtitles, older) {
+            (Some(Format::WebVttMp4), _) => {
+                description.extension(FourCc(*b"vttC")).map(<[u8]>::to_vec)
+            }
+            (_, Some(_)) => config_in_mp4(description),
+            _ => description.config().map(<[u8]>::to_vec),
+        }),
         language: track.language().and_then(known_language),
         title: track.name().map(str::to_owned),
         is_default: track.is_enabled(),
@@ -533,6 +564,15 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
             rotation: track.rotation(),
             frame_duration: None,
             color: colr.map_or(Color::UNKNOWN, parse_colr),
+            coding: Coding {
+                width: video.width,
+                height: video.height,
+                fourcc,
+                bits_per_pixel: None,
+                // Files with B pictures should have other times, but some do not.
+                has_decoding_times: older.is_some()
+                    && track.samples().is_sorted_by_key(|sample| sample.time),
+            },
         }),
         audio: audio.map(|audio| AudioFormat {
             sample_rate: audio.sample_rate,

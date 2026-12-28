@@ -9,12 +9,18 @@ It opens MKV, WebM, MP4 and MOV files.
 | | Tracer |
 | --- | --- |
 | Containers | `mkv-tracer`, `mp4-tracer` |
-| Video | `av1-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer` |
+| Video | `av1-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer`, and `video-tracer` for all older and professional formats |
 | Sound | `aac-tracer`, `opus-tracer`, and PCM without any |
 | Subtitles | `subtitle-tracer`, and `ass-tracer`, which draws all text |
 
 `flac-tracer` and `mp3-tracer` only read whole files, so FLAC and MP3 inside a
 video are on the list of gaps.
+
+`video-tracer` decodes MPEG-1, MPEG-2, MPEG-4 Part 2 (DivX, Xvid), Microsoft MPEG-4, WMV, VC-1,
+H.263, ProRes, Motion JPEG, DNxHD, DV, FFV1, HuffYUV, Ut Video, Theora, Cinepak and a few more.
+Many of these are mostly in AVI, WMV, FLV, MPEG-TS and Ogg files, which the player cannot open.
+They play once they are in an MKV file. Interlaced video is shown as it is, with both fields at
+once.
 
 ## Subtitles
 

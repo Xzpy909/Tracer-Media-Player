@@ -25,6 +25,7 @@ opus-tracer = { git = "https://github.com/Xzpy909/opus-tracer", rev = "920814727
 r264-tracer = { git = "https://github.com/Xzpy909/r264-tracer", rev = "363e7f31f5dcc33e59dc52460b3534dda1a03de4" }
 r265-tracer = { git = "https://github.com/Xzpy909/r265-tracer", rev = "1c8e127a4c95f679faacb04462599464fc7b4256" }
 subtitle-tracer = { git = "https://github.com/Xzpy909/subtitle-tracer", rev = "6c314b702c8742a3bba498a6af6979e15b52c86d" }
+video-tracer = { git = "https://github.com/Xzpy909/video-tracer", rev = "f0a9f5fe2b54a469b4ffc2329d68abb45e951de3" }
 vpx-tracer = { git = "https://github.com/Xzpy909/vpx-tracer", rev = "1c6eaba38dbaedf2656ac7bf3cc5dddc5effc3c8" }
 
 bytemuck = { version = "1.25", features = ["derive"] }

@@ -2,6 +2,7 @@
 
 mod audio;
 mod mix;
+mod older;
 mod profile;
 mod source;
 mod subtitle;
@@ -90,6 +91,8 @@ pub enum Codec {
     Av1,
     Vp8,
     Vp9,
+    /// One of the many formats of `video-tracer`.
+    Older(video_tracer::Codec),
     Aac,
     Opus,
     Flac,
@@ -110,6 +113,7 @@ impl Codec {
             Codec::Hevc => "r265-tracer",
             Codec::Av1 => "av1-tracer",
             Codec::Vp8 | Codec::Vp9 => "vpx-tracer",
+            Codec::Older(_) => "video-tracer",
             Codec::Aac => "aac-tracer",
             Codec::Opus => "opus-tracer",
             Codec::Flac => "flac-tracer",
@@ -142,6 +146,22 @@ pub struct VideoFormat {
     /// How long a picture is shown, in nanoseconds, if all take the same time.
     pub frame_duration: Option<i64>,
     pub color: Color,
+    pub coding: Coding,
+}
+
+/// What some older formats do not say themselves, so that the decoder needs it
+/// from the container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coding {
+    /// The size before anything is cropped.
+    pub width: u32,
+    pub height: u32,
+    /// The four characters for the format.
+    pub fourcc: Option<[u8; 4]>,
+    pub bits_per_pixel: Option<u16>,
+    /// Whether the times are in the order of the packets, and not those at which
+    /// the pictures are shown.
+    pub has_decoding_times: bool,
 }
 
 impl VideoFormat {

@@ -339,7 +339,7 @@ fn compare_all(path: &Path, ffmpeg: PathBuf, shared: &Shared) {
 }
 
 fn versions(ffmpeg: &Path, path: &Path, shown: &Shown) -> Result<Versions, String> {
-    let (time, mut reference) = reference(ffmpeg, path, shown.time)?;
+    let (time, mut reference) = reference(ffmpeg, path, shown.time, Some(&shown.picture))?;
     if time > shown.time + (shown.end - shown.time) / 2 {
         return Err("FFmpeg has no picture here".into());
     }

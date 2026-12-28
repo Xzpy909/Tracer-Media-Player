@@ -47,12 +47,21 @@ fn agrees_with_ffmpeg() {
         "hevc_opus.mkv",
         "vp8.webm",
         "vp9_opus.webm",
+        "mpeg2.mkv",
+        "mpeg4.mp4",
+        "mpeg4_avi.mkv",
+        "cinepak.mov",
+        "huffyuv_rgb.mkv",
+        "prores.mkv",
+        "theora.mkv",
+        "wmv2.mkv",
     ] {
         assert_eq!(count(name, &settings), 50, "{name}");
     }
     settings.start = 1000 * MILLISECOND;
     settings.until = Some(1200 * MILLISECOND);
     assert_eq!(count("hevc_opus.mkv", &settings), 5);
+    assert_eq!(count("mpeg4_avi.mkv", &settings), 5);
     let gap = compare(&clip("lossless_flac.mkv"), &settings, |_| true);
     assert!(gap.unwrap_err().contains("lossless"));
 }
@@ -61,17 +70,20 @@ fn agrees_with_ffmpeg() {
 fn gets_one_picture_from_ffmpeg() {
     let Some(ffmpeg) = ffmpeg() else { return };
     let time = 1480 * MILLISECOND;
-    let (found, picture) = reference(&ffmpeg, &clip("h264_aac.mp4"), time).unwrap();
+    let (found, picture) = reference(&ffmpeg, &clip("h264_aac.mp4"), time, None).unwrap();
     assert_eq!(found, time);
     assert_eq!(picture.planes.len(), 3);
+    // The times in this one are those of an AVI file.
+    let (found, _) = reference(&ffmpeg, &clip("mpeg4_avi.mkv"), time, None).unwrap();
+    assert_eq!(found, time);
     let end = 5000 * MILLISECOND;
-    assert!(reference(&ffmpeg, &clip("h264_aac.mp4"), end).is_err());
+    assert!(reference(&ffmpeg, &clip("h264_aac.mp4"), end, None).is_err());
 }
 
 #[test]
 fn sorts_the_gaps_of_a_folder() {
     let videos = find_videos(&clip("")).unwrap();
-    assert_eq!(videos.len(), 7);
+    assert_eq!(videos.len(), 16);
     let mut report = FolderReport::default();
     for video in &videos {
         report.check_file(video, None);
@@ -80,7 +92,7 @@ fn sorts_the_gaps_of_a_folder() {
     let copy = Path::new("Moonforge.mkv");
     let lossless = tracer_player::check::check(&clip("lossless_flac.mkv"), None).unwrap();
     report.add_report(copy, &lossless);
-    assert_eq!((report.checked, report.clean), (8, 5));
+    assert_eq!((report.checked, report.clean), (17, 14));
     let files: Vec<usize> = report.gaps.iter().map(|gap| gap.files.len()).collect();
     assert_eq!(files, [2, 2, 1]);
     let text = report.text();

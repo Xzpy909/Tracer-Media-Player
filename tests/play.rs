@@ -41,6 +41,14 @@ fn decodes_every_codec() {
         "vp9_opus.webm",
         "vp8.webm",
         "av1.mp4",
+        "mpeg2.mkv",
+        "mpeg4.mp4",
+        "mpeg4_avi.mkv",
+        "cinepak.mov",
+        "huffyuv_rgb.mkv",
+        "prores.mkv",
+        "theora.mkv",
+        "wmv2.mkv",
     ] {
         let report = check(&clip(name), None).unwrap();
         assert!(report.is_clean(), "{name}: {}", report.text());
@@ -76,9 +84,9 @@ fn lists_gaps() {
         gaps.contains(&(GapKind::NoTracer, Some("flac-tracer"))),
         "{gaps:?}"
     );
-    let report = check(&clip("prores_pcm.mov"), None).unwrap();
+    let report = check(&clip("animation_pcm.mov"), None).unwrap();
     assert_eq!(report.gaps.list().len(), 1);
-    assert_eq!(report.gaps.list()[0].codec, "ProRes");
+    assert_eq!(report.gaps.list()[0].codec, "rle ");
 }
 
 #[test]
@@ -138,6 +146,14 @@ fn jumps_to_the_right_picture() {
         "vp9_opus.webm",
         "vp8.webm",
         "av1.mp4",
+        "mpeg2.mkv",
+        "mpeg4.mp4",
+        "mpeg4_avi.mkv",
+        "cinepak.mov",
+        "huffyuv_rgb.mkv",
+        "prores.mkv",
+        "theora.mkv",
+        "wmv2.mkv",
     ] {
         let mut player = open(name, 1500 * MILLI);
         assert_eq!(next_picture(&mut player), 1480, "{name}");
@@ -172,7 +188,7 @@ fn steps_through_pictures() {
 
 #[test]
 fn plays_the_rest_around_a_gap() {
-    let mut player = open("prores_pcm.mov", 0);
+    let mut player = open("animation_pcm.mov", 0);
     player.play();
     let start = Instant::now();
     while player.is_playing() && start.elapsed() < Duration::from_secs(5) {

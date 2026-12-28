@@ -2757,6 +2757,7 @@ dependencies = [
  "rfd",
  "subtitle-tracer",
  "ttf-parser",
+ "video-tracer",
  "vpx-tracer",
  "wgpu",
  "windows-sys 0.61.2",
@@ -2907,6 +2908,11 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "video-tracer"
+version = "1.0.0"
+source = "git+https://github.com/Xzpy909/video-tracer?rev=f0a9f5fe2b54a469b4ffc2329d68abb45e951de3#f0a9f5fe2b54a469b4ffc2329d68abb45e951de3"
 
 [[package]]
 name = "vpx-tracer"

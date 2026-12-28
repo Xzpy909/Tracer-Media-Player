@@ -4,7 +4,7 @@
 //! pictures through a pipe, in the simple YUV4MPEG2 format. Their times come
 //! from the log of its `showinfo` filter.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read};
@@ -17,10 +17,12 @@ use std::time::Duration;
 use crate::check::add_source_error;
 use crate::gaps::GapLog;
 use crate::media::{
-    Color, Picture, Plane, Samples, Source, Stream, StreamKind, Trouble, VideoDecoder,
+    Color, Picture, Plane, Samples, Source, Stream, StreamKind, Trouble, VideoDecoder, VideoFormat,
 };
 
 const SECOND: i64 = 1_000_000_000;
+/// Times are rounded in different ways, but not by more than this.
+const NEAR: i64 = SECOND / 500;
 
 /// What to compare, and how strictly.
 #[derive(Debug, Clone)]
@@ -255,6 +257,38 @@ struct Ffmpeg {
     format: Option<Format>,
 }
 
+/// What FFmpeg does with the pictures. YUV4MPEG2 has no transparency, and no way to
+/// say that pictures are red, green and blue. FFmpeg would turn these into other
+/// colors, so with a depth for them, the planes are relabeled.
+fn filter(rgb_depth: Option<u8>) -> String {
+    const LOG: &str = "showinfo=checksum=0";
+    if let Some(depth) = rgb_depth {
+        let depth = match depth {
+            8 => String::new(),
+            depth => format!("{depth}le"),
+        };
+        return format!(
+            "{LOG},format=gbrp{depth},extractplanes=g+b+r[g][b][r];\
+             [g][b][r]mergeplanes=0x00102000:yuv444p{depth}"
+        );
+    }
+    // Those that fit stay as they are.
+    let mut formats: Vec<String> = ["gray", "yuv411p", "yuvj420p", "yuvj422p", "yuvj444p"]
+        .map(String::from)
+        .into();
+    for depth in ["", "9le", "10le", "12le", "14le", "16le"] {
+        formats.extend(["420", "422", "444"].map(|chroma| format!("yuv{chroma}p{depth}")));
+    }
+    formats.extend(["9le", "10le", "12le", "16le"].map(|depth| format!("gray{depth}")));
+    format!("{LOG},format={}", formats.join("|"))
+}
+
+/// The depth of a picture with green, blue and red planes.
+fn rgb_depth(picture: &Picture) -> Option<u8> {
+    let is_rgb = picture.color.matrix == 0 && picture.planes.len() == 3;
+    is_rgb.then_some(picture.depth.0)
+}
+
 /// What the header of YUV4MPEG2 says.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Format {
@@ -265,14 +299,15 @@ struct Format {
 }
 
 impl Ffmpeg {
-    /// `video` counts the videos in the file. With `is_single`, it stops after
-    /// the first picture that is not over at `start`.
+    /// `video` counts the videos in the file. With a `limit`, it stops after so
+    /// many pictures from `start` on. `rgb_depth` is for [`filter`].
     fn start(
         program: &Path,
         path: &Path,
         video: usize,
         start: i64,
-        is_single: bool,
+        limit: Option<u32>,
+        rgb_depth: Option<u8>,
     ) -> Result<Ffmpeg, String> {
         let mut command = Command::new(program);
         command.args([
@@ -281,21 +316,19 @@ impl Ffmpeg {
             "-nostats",
             "-noautorotate",
             "-copyts",
+            // Otherwise it takes some shortcuts for speed.
+            "-flags",
+            "+bitexact",
         ]);
         if start > 0 {
             let seconds = format!("{}.{:09}", start / SECOND, start % SECOND);
             command.args(["-seek_timestamp", "1", "-ss", &seconds]);
         }
         command.arg("-i").arg(path);
-        command.args([
-            "-map",
-            &format!("0:v:{video}"),
-            "-vf",
-            "showinfo=checksum=0",
-        ]);
+        command.args(["-map", &format!("0:v:{video}"), "-vf", &filter(rgb_depth)]);
         command.args(["-fps_mode", "passthrough"]);
-        if is_single {
-            command.args(["-frames:v", "1"]);
+        if let Some(limit) = limit {
+            command.args(["-frames:v", &limit.to_string()]);
         }
         command.args(["-strict", "-1", "-f", "yuv4mpegpipe", "-"]);
         command
@@ -500,6 +533,7 @@ fn parse_header(line: &str) -> Option<Format> {
             "420" => (1, 1),
             "422" => (1, 0),
             "444" => (0, 0),
+            "411" => (2, 0),
             _ => return None,
         };
         (Some(shift), rest)
@@ -517,6 +551,40 @@ fn parse_header(line: &str) -> Option<Format> {
     })
 }
 
+/// The times of the first two pictures, if FFmpeg gives later ones to the same
+/// pictures. That happens where the file only tells when to decode them: FFmpeg
+/// takes the time of the packet that made it give out a picture, which is the
+/// next one if there are B pictures.
+fn find_lag(ffmpeg: &Path, path: &Path, stream: &Stream) -> Result<Option<[i64; 2]>, String> {
+    let has_lag = |video: &VideoFormat| video.coding.has_decoding_times;
+    if !stream.video.as_ref().is_some_and(has_lag) {
+        return Ok(None);
+    }
+    let mut own = Pictures::open(path, 0)?;
+    let (Some((first, ..)), Some((second, ..))) = (own.next(), own.next()) else {
+        return Ok(None);
+    };
+    let video = video_number(own.source.streams(), stream.index);
+    let mut other = Ffmpeg::start(ffmpeg, path, video, 0, Some(2), None)?;
+    let other = other.next()?.and(other.next()?);
+    let is_later = other.is_some_and(|(time, _)| time > second + SECOND / 200);
+    Ok(is_later.then_some([first, second]))
+}
+
+/// Turns the times of FFmpeg into those of the file, see [`find_lag`]. Each is that
+/// of the picture before. `known` are those of the first pictures.
+struct LagUndoer {
+    known: VecDeque<i64>,
+    last: Option<i64>,
+}
+
+impl LagUndoer {
+    fn undo(&mut self, time: i64) -> i64 {
+        let last = self.last.replace(time).unwrap_or(time);
+        self.known.pop_front().unwrap_or(last)
+    }
+}
+
 /// Compares all pictures. `report` gets each verdict, and returns whether to go
 /// on. An error means that nothing can be compared.
 pub fn compare(
@@ -526,14 +594,27 @@ pub fn compare(
 ) -> Result<GapLog, String> {
     let mut pictures = Pictures::open(path, settings.start)?;
     let video = video_number(pictures.source.streams(), pictures.stream.index);
-    let mut ffmpeg = Ffmpeg::start(&settings.ffmpeg, path, video, settings.start, false)?;
+    let mut first = pictures.next();
+    let rgb_depth = first.as_ref().and_then(|(.., picture)| rgb_depth(picture));
+    let mut start = settings.start;
+    let mut lag = None;
+    if let Some(known) = find_lag(&settings.ffmpeg, path, &pictures.stream)? {
+        let mut known = VecDeque::from(known);
+        if let Some(&(time, ..)) = first.as_ref().filter(|_| start > 0) {
+            known = [time].into();
+            // The picture before that has this time.
+            start = time + NEAR;
+        }
+        lag = Some(LagUndoer { known, last: None });
+    }
+    let mut ffmpeg = Ffmpeg::start(&settings.ffmpeg, path, video, start, None, rgb_depth)?;
     let is_over = |time: i64| settings.until.is_some_and(|until| time >= until);
     thread::scope(|scope| {
         // Both sides work at the same time, a few pictures ahead.
         let (own_sender, own) = sync_channel(4);
         let (other_sender, other) = sync_channel(4);
         let reader = scope.spawn(move || {
-            while let Some(picture) = pictures.next() {
+            while let Some(picture) = first.take().or_else(|| pictures.next()) {
                 if is_over(picture.0) || own_sender.send(picture).is_err() {
                     break;
                 }
@@ -541,7 +622,9 @@ pub fn compare(
             pictures.gaps
         });
         let watcher = scope.spawn(move || {
-            while let Some(picture) = ffmpeg.next()? {
+            while let Some((time, picture)) = ffmpeg.next()? {
+                let time = lag.as_mut().map_or(time, |lag| lag.undo(time));
+                let picture = (time, picture);
                 if is_over(picture.0) || other_sender.send(picture).is_err() {
                     break;
                 }
@@ -563,7 +646,7 @@ pub fn compare(
                 (None, Some((time, _))) => (*time, Outcome::Missing),
                 (Some((start, end, picture)), Some((time, reference))) => {
                     // Times are rounded in different ways.
-                    let near = ((end - start) / 2).max(SECOND / 500);
+                    let near = ((end - start) / 2).max(NEAR);
                     if *time < start - near {
                         (*time, Outcome::Missing)
                     } else if *time > start + near {
@@ -614,14 +697,26 @@ fn video_number(streams: &[Stream], index: usize) -> usize {
 }
 
 /// FFmpeg's version of the picture that starts at a time. If there is none, it
-/// is the next one, with its own time.
-pub fn reference(ffmpeg: &Path, path: &Path, time: i64) -> Result<(i64, Picture), String> {
+/// is the next one, with its own time. `own` is what the tracer made of it.
+pub fn reference(
+    ffmpeg: &Path,
+    path: &Path,
+    time: i64,
+    own: Option<&Picture>,
+) -> Result<(i64, Picture), String> {
     let source = Source::open(path).map_err(|error| error.to_string())?;
     let stream = choose_video(source.streams()).ok_or("the file has no video")?;
     let video = video_number(source.streams(), stream.index);
-    // A little earlier, because times are rounded in different ways.
-    let start = (time - SECOND / 500).max(0);
-    let next = Ffmpeg::start(ffmpeg, path, video, start, true)?.next()?;
+    if find_lag(ffmpeg, path, stream)?.is_some() {
+        // The next time is the one that it has there.
+        let rgb_depth = own.and_then(rgb_depth);
+        let next = Ffmpeg::start(ffmpeg, path, video, time + NEAR, Some(1), rgb_depth)?.next()?;
+        let picture = next.map(|(_, picture)| (time, picture));
+        return picture.ok_or_else(|| "FFmpeg has no picture here".into());
+    }
+    let start = (time - NEAR).max(0);
+    let next =
+        Ffmpeg::start(ffmpeg, path, video, start, Some(1), own.and_then(rgb_depth))?.next()?;
     next.ok_or_else(|| "FFmpeg has no picture here".into())
 }
 
@@ -646,7 +741,10 @@ pub fn difference(
     {
         let name = |picture: &Picture| {
             let (width, height) = (picture.width, picture.height);
-            format!("{width}x{height} with {} bits", picture.depth.0)
+            let color = picture.planes.get(1).map_or(String::new(), |plane| {
+                format!(" and {}x{} for color", plane.width, plane.height)
+            });
+            format!("{width}x{height}{color} with {} bits", picture.depth.0)
         };
         return Err(format!(
             "the pictures have different formats: {} here, {} from FFmpeg",
@@ -782,6 +880,19 @@ pub(crate) fn is_video_name(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undoes_the_lag() {
+        let lag = |known: &[i64]| {
+            let mut lag = LagUndoer {
+                known: known.iter().copied().collect(),
+                last: None,
+            };
+            [40, 80, 120, 160].map(|time| lag.undo(time))
+        };
+        assert_eq!(lag(&[0, 40]), [0, 40, 80, 120]);
+        assert_eq!(lag(&[0]), [0, 40, 80, 120]);
+    }
 
     fn grey(samples: Vec<u8>) -> Picture {
         Picture {
