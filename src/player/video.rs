@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{Lane, SECOND, Shared, Shown, State, TIMES_KEPT};
+use super::{Decoded, Lane, SECOND, Shared, Shown, State};
 use crate::gaps::{Gap, GapKind};
 use crate::media::{Packet, Picture, SubtitleDecoder, Trouble, TroubleKind, VideoDecoder};
 use subtitle_tracer::Item;
 
 /// Pictures to have ready.
-const PICTURES_AHEAD: usize = 6;
+pub(super) const PICTURES_AHEAD: usize = 6;
 /// After so many packets without a picture there is no hope, if all failed.
 const HOPELESS: u32 = 8;
 /// So many late pictures in a row are not an accident.
@@ -20,6 +20,8 @@ const TOO_MANY_LATE: u32 = 48;
 struct Times {
     /// `None` if it is not to be shown.
     shown: Option<(i64, i64)>,
+    bytes: usize,
+    is_key: bool,
 }
 
 struct Work<'a> {
@@ -49,6 +51,8 @@ struct Work<'a> {
     decoded: u32,
     /// Time that decoding took since the last picture.
     spent: Duration,
+    /// Whether the last picture came out just before, without another packet.
+    is_together: bool,
 }
 
 /// Decodes until the player closes.
@@ -83,6 +87,7 @@ pub(super) fn decode(shared: &Shared) {
         busy: Duration::ZERO,
         decoded: 0,
         spent: Duration::ZERO,
+        is_together: false,
     };
     work.run();
 }
@@ -109,6 +114,7 @@ impl Work<'_> {
                 self.times.clear();
                 self.skipped = None;
                 self.has_picture = false;
+                self.spent = Duration::ZERO;
                 self.late = 0;
                 if let Some(decoder) = &mut self.decoder {
                     decoder.reset();
@@ -169,9 +175,17 @@ impl Work<'_> {
         let shown = Some(shown).filter(|(start, end)| start < end);
         let tag = self.next_tag;
         self.next_tag += 1;
-        self.times.insert(tag, Times { shown });
+        let times = Times {
+            shown,
+            bytes: packet.data.len(),
+            is_key: packet.is_key,
+        };
+        self.times.insert(tag, times);
         // Packets that never give a picture must not pile up.
         self.times.retain(|&known, _| known + 256 > tag);
+        if packet.is_key {
+            self.shared.lock().measures.add_key(time);
+        }
         let start = Instant::now();
         let result = decoder.decode(&packet.data, tag);
         self.spend(start.elapsed());
@@ -183,6 +197,7 @@ impl Work<'_> {
 
     /// Passes on all pictures that are ready.
     fn drain(&mut self) {
+        self.is_together = false;
         loop {
             let Some(decoder) = &mut self.decoder else {
                 return;
@@ -207,8 +222,8 @@ impl Work<'_> {
         self.has_picture = true;
         self.has_ever_worked = true;
         self.decoded += 1;
-        self.keep_time();
         let times = picture.tag.and_then(|tag| self.times.remove(&tag));
+        self.keep_time(times.as_ref());
         let Some((time, end)) = times.and_then(|times| times.shown) else {
             return true;
         };
@@ -229,13 +244,17 @@ impl Work<'_> {
         self.spent += time;
     }
 
-    fn keep_time(&mut self) {
+    /// Notes what a picture took.
+    fn keep_time(&mut self, times: Option<&Times>) {
+        let picture = Decoded {
+            time: times.and_then(|times| times.shown).map(|(time, _)| time),
+            millis: std::mem::take(&mut self.spent).as_secs_f32() * 1000.0,
+            bytes: times.map_or(0, |times| times.bytes),
+            is_key: times.is_some_and(|times| times.is_key),
+        };
+        let together = std::mem::replace(&mut self.is_together, true);
         let mut state = self.shared.lock();
-        if state.decode_times.len() >= TIMES_KEPT {
-            state.decode_times.pop_front();
-        }
-        let time = std::mem::take(&mut self.spent);
-        state.decode_times.push_back(time.as_secs_f32() * 1000.0);
+        state.measures.add_picture(picture, together);
     }
 
     fn push(&mut self, shown: Arc<Shown>) -> bool {
@@ -267,6 +286,7 @@ impl Work<'_> {
         let clock = self.shared.output.lock().clock;
         let is_late = clock.is_running() && shown.end < clock.at(Instant::now());
         self.late = if is_late { self.late + 1 } else { 0 };
+        state.measures.late += u64::from(is_late);
         if self.late == TOO_MANY_LATE
             && let Some(stream) = &state.video.stream
         {

@@ -12,6 +12,7 @@ use egui::{
 use super::compare::{Comparison, Look};
 use super::folder::FolderCheck;
 use super::frame;
+use super::inspector::Inspector;
 use crate::gaps::Gap;
 use crate::media::{Stream, StreamKind, obstacle};
 use crate::player::{Player, SubtitleId, SubtitleTrack};
@@ -27,8 +28,8 @@ const PLAYED: Color32 = Color32::from_rgb(0xff, 0x00, 0x33);
 const PLAYED_END: Color32 = Color32::from_rgb(0xff, 0x27, 0x91);
 /// Where that fade starts.
 const FADE_START: f32 = 0.8;
-const SOUND: Color32 = Color32::from_rgb(0xff, 0xcc, 0x12);
-const SUBTITLES: Color32 = Color32::from_rgb(0x12, 0xd6, 0xc8);
+pub(super) const SOUND: Color32 = Color32::from_rgb(0xff, 0xcc, 0x12);
+pub(super) const SUBTITLES: Color32 = Color32::from_rgb(0x12, 0xd6, 0xc8);
 pub(super) const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x2b);
 
 /// Height of a pill, and of the buttons in it.
@@ -116,6 +117,12 @@ pub struct View<'a> {
     pub comparison: Option<&'a Comparison>,
     /// Whether there is a checked folder to go back to.
     pub has_folder: bool,
+    /// Where the video is, as left, top, width and height in pixels.
+    pub area: [f32; 4],
+    /// How often the screen shows something new in a second.
+    pub refresh_rate: Option<f64>,
+    /// In bytes.
+    pub file_size: Option<u64>,
 }
 
 /// A jump with the keyboard, or a few in a row.
@@ -166,6 +173,7 @@ pub struct Controls {
     is_volume_open: bool,
     is_volume_dragged: bool,
     menu: Option<Menu>,
+    inspector: Inspector,
 }
 
 /// A menu that is open.
@@ -176,6 +184,15 @@ enum Menu {
 }
 
 impl Controls {
+    /// Forgets what was about the last file.
+    pub fn start_again(&mut self) {
+        *self = Controls {
+            inspector: std::mem::take(&mut self.inspector),
+            ..Controls::default()
+        };
+        self.inspector.start_again();
+    }
+
     fn toggle_menu(&mut self, menu: Menu) {
         self.menu = if self.menu == Some(menu) {
             None
@@ -292,13 +309,20 @@ impl Controls {
             let shown = player.current().map(|shown| &**shown);
             comparison.show(ui, window, shown, player.is_playing(), &mut actions);
         }
+        if view.opacity > 0.0 {
+            // The panel stays bright.
+            let mut back = ui.new_child(egui::UiBuilder::new().max_rect(window));
+            back.multiply_opacity(view.opacity);
+            shade(&back, window);
+        }
         if view.is_panel_open {
             let top = if view.comparison.is_some() {
                 frame::BELOW + 120.0
             } else {
                 frame::BELOW
             };
-            panel(ui, window, top, player, &mut actions);
+            self.inspector
+                .show(ui, window, top, player, view, &mut actions);
         }
         if player.missing_video().is_none() {
             self.draw_flash(ui, window.center());
@@ -392,7 +416,6 @@ impl Controls {
         view: &View,
         actions: &mut Vec<Action>,
     ) {
-        shade(ui, window);
         let name = window.min + vec2(EDGE + 8.0, EDGE + 10.0);
         let mut right = window.right() - EDGE;
         if !view.is_fullscreen {
@@ -467,7 +490,7 @@ impl Controls {
         if button(ui, place(0), "fullscreen") {
             actions.push(Action::ToggleFullscreen);
         }
-        sign(ui, draw_fullscreen(place(0).center(), view.is_fullscreen));
+        sign(ui, draw_arrows(place(0).center(), view.is_fullscreen, 1.0));
         if button(ui, place(1), "panel") {
             actions.push(Action::TogglePanel);
         }
@@ -1133,25 +1156,25 @@ fn draw_speaker(center: Pos2, level: f32) -> Vec<egui::Shape> {
     shapes
 }
 
-/// Two arrows, away from each other to make the picture larger, or towards each
+/// Two arrows, away from each other to make something larger, or towards each
 /// other to make it smaller.
-fn draw_fullscreen(center: Pos2, is_on: bool) -> Vec<egui::Shape> {
+pub(super) fn draw_arrows(center: Pos2, is_large: bool, scale: f32) -> Vec<egui::Shape> {
     let stroke = Stroke::new(2.0, Color32::WHITE);
     // How far the point and the other end are from the center.
-    let (point, end, arm) = if is_on {
+    let (point, end, arm) = if is_large {
         (1.0, 9.0, 6.5)
     } else {
         (9.0, 2.0, -5.5)
     };
     let arrow = |sign: Vec2| {
-        let tip = center + sign * point;
+        let tip = center + sign * point * scale;
         let head = vec![
-            tip + vec2(sign.x * arm, 0.0),
+            tip + vec2(sign.x * arm * scale, 0.0),
             tip,
-            tip + vec2(0.0, sign.y * arm),
+            tip + vec2(0.0, sign.y * arm * scale),
         ];
         [
-            egui::Shape::line_segment([tip, center + sign * end], stroke),
+            egui::Shape::line_segment([tip, center + sign * end * scale], stroke),
             egui::Shape::line(head, stroke),
         ]
     };
@@ -1359,141 +1382,6 @@ fn gap_screen(ui: &Ui, window: Rect, player: &Player, gap: &Gap, actions: &mut V
     }
 }
 
-/// Shows which tracer does what, and all gaps in the file.
-fn panel(ui: &mut Ui, window: Rect, top: f32, player: &Player, actions: &mut Vec<Action>) {
-    let width = 400.0f32.min(window.width() - 2.0 * EDGE);
-    let bottom = window.bottom() - EDGE - HEIGHT - 48.0;
-    let place = Rect::from_min_max(
-        pos2(window.right() - EDGE - width, window.top() + top),
-        pos2(window.right() - EDGE, bottom.max(window.top() + top + 72.0)),
-    );
-    ui.interact(place, Id::unique("panel area"), Sense::click());
-    ui.painter()
-        .rect_filled(place, 16.0, Color32::from_black_alpha(205));
-    let inside = place.shrink(18.0);
-    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(inside));
-    let ui = &mut content;
-    let words = |ui: &mut Ui, words: String, size: f32, color: Color32| {
-        ui.label(egui::RichText::new(words).size(size).color(color));
-    };
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            words(ui, "Tracers".into(), 18.0, CREAM);
-            words(
-                ui,
-                format!("container: {}", player.container()),
-                13.0,
-                FAINT,
-            );
-            decode_graph(ui, player);
-            let playing = player.audio();
-            for stream in player.streams() {
-                let color = match stream.kind {
-                    StreamKind::Video => VIDEO,
-                    StreamKind::Audio => SOUND,
-                    _ => continue,
-                };
-                let tracer = match obstacle(stream) {
-                    None => stream.codec.tracer().unwrap_or("the player itself"),
-                    Some(_) => "gap",
-                };
-                let is_heard = playing == Some(stream.index);
-                let end = if is_heard { ", playing" } else { "" };
-                let line = format!("{}: {tracer}{end}", stream.describe());
-                words(ui, line, 13.0, color);
-            }
-            let shown = player.subtitles();
-            for track in player.subtitle_tracks() {
-                let end = match (&track.obstacle, shown == Some(track.id)) {
-                    (Some(_), _) => ": gap",
-                    (None, true) => ", shown",
-                    (None, false) => "",
-                };
-                words(ui, format!("{}{end}", track.label), 13.0, SUBTITLES);
-            }
-            words(
-                ui,
-                format!("dropped pictures: {}", player.dropped()),
-                13.0,
-                FAINT,
-            );
-            if !player.is_heard() && player.audio().is_some() {
-                words(
-                    ui,
-                    "no sound card, or it cannot be used".into(),
-                    13.0,
-                    WARNING,
-                );
-            }
-            ui.add_space(10.0);
-            let gaps = player.gaps();
-            words(ui, "Gaps in this file".into(), 18.0, CREAM);
-            if gaps.list().is_empty() {
-                words(ui, "None so far".into(), 13.0, FAINT);
-                return;
-            }
-            for gap in gaps.list() {
-                let tracer = gap
-                    .tracer
-                    .map_or(String::new(), |tracer| format!("{tracer}, "));
-                words(
-                    ui,
-                    format!("{tracer}{}, {}", gap.codec, gap.kind.label()),
-                    14.0,
-                    WARNING,
-                );
-                let mut detail = gap.what.clone();
-                if let Some(first) = gap.first {
-                    detail += &format!(", first at {}", clock(first));
-                }
-                if gap.count > 1 {
-                    detail += &format!(", {} times", gap.count);
-                }
-                words(ui, detail, 13.0, FAINT);
-            }
-            ui.add_space(8.0);
-            let (copy, is_copied) = word_button(ui, ui.cursor().min, "Copy report", false);
-            let next = copy.right_top() + vec2(8.0, 0.0);
-            let (save, is_saved) = word_button(ui, next, "Save report", false);
-            ui.allocate_rect(copy.union(save), Sense::hover());
-            if is_copied {
-                actions.push(Action::Copy(gaps.report()));
-            }
-            if is_saved {
-                actions.push(Action::Save(gaps.report()));
-            }
-        });
-}
-
-/// A bar for each of the last pictures, as high as the time it took to decode.
-fn decode_graph(ui: &mut Ui, player: &Player) {
-    let times = player.decode_times();
-    let (Some(shown), Some(&last)) = (player.current(), times.last()) else {
-        return;
-    };
-    let budget = (shown.end - shown.time) as f32 / 1e6;
-    let average = times.iter().sum::<f32>() / times.len() as f32;
-    let label =
-        format!("decoding: {average:.1} ms per picture, last {last:.1} ms, limit {budget:.1} ms");
-    ui.label(egui::RichText::new(label).size(13.0).color(FAINT));
-    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-    ui.painter()
-        .rect_filled(area, 4.0, Color32::from_white_alpha(12));
-    let step = area.width() / times.len().max(60) as f32;
-    // The line for the limit goes through the middle.
-    let height_of = |time: f32| (time / (2.0 * budget)).min(1.0) * area.height();
-    for (index, &time) in times.iter().enumerate() {
-        let left = area.left() + step * index as f32;
-        let top = area.bottom() - height_of(time).max(1.0);
-        let bar = Rect::from_min_max(pos2(left, top), pos2(left + step * 0.75, area.bottom()));
-        let color = if time > budget { WARNING } else { SUBTITLES };
-        ui.painter().rect_filled(bar, 0.0, color);
-    }
-    let stroke = Stroke::new(1.0, CREAM);
-    ui.painter().hline(area.x_range(), area.center().y, stroke);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1569,6 +1457,9 @@ mod tests {
                 is_muted: false,
                 is_fullscreen: false,
                 is_panel_open: false,
+                area: [0.0; 4],
+                refresh_rate: None,
+                file_size: None,
                 opacity: 1.0,
                 error: None,
                 comparison: None,

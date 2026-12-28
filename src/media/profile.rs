@@ -14,6 +14,54 @@ pub fn profile(stream: &Stream) -> Option<String> {
     }
 }
 
+/// How the samples of a picture are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleFormat {
+    /// Bits for each sample, of luma and of color.
+    pub depth: (u8, u8),
+    /// How much smaller the color planes are in each direction, as powers of
+    /// two, or `None` without color.
+    pub chroma_shift: Option<(u8, u8)>,
+}
+
+/// What the file says about the samples. Not every codec writes that down.
+pub fn sample_format(stream: &Stream) -> Option<SampleFormat> {
+    let config = stream.config.as_deref()?;
+    match stream.codec {
+        Codec::Hevc => hevc_samples(config),
+        Codec::Av1 => av1_samples(config),
+        _ => None,
+    }
+}
+
+fn hevc_samples(config: &[u8]) -> Option<SampleFormat> {
+    let chroma_shift = match config.get(16)? & 3 {
+        0 => None,
+        1 => Some((1, 1)),
+        2 => Some((1, 0)),
+        _ => Some((0, 0)),
+    };
+    let depth = |index: usize| Some(8 + (config.get(index)? & 7));
+    Some(SampleFormat {
+        depth: (depth(17)?, depth(18)?),
+        chroma_shift,
+    })
+}
+
+fn av1_samples(config: &[u8]) -> Option<SampleFormat> {
+    let flags = *config.get(2)?;
+    let depth = match (flags & 0x40 != 0, flags & 0x20 != 0) {
+        (false, _) => 8,
+        (true, false) => 10,
+        (true, true) => 12,
+    };
+    let shift = (flags >> 3 & 1, flags >> 2 & 1);
+    Some(SampleFormat {
+        depth: (depth, depth),
+        chroma_shift: (flags & 0x10 == 0).then_some(shift),
+    })
+}
+
 /// `avcC`, with the names of H.264, annex A.
 fn h264(config: &[u8]) -> Option<String> {
     let &[_, profile, constraints, level, ..] = config else {
@@ -110,5 +158,23 @@ mod tests {
         assert_eq!(av1(&[0x81, 0x08]).unwrap(), "Main, level 4.0");
         assert_eq!(aac(&[0x12, 0x10]).unwrap(), "LC");
         assert_eq!(super::h264(&[1]), None);
+    }
+
+    #[test]
+    fn reads_how_samples_are_stored() {
+        let mut config = [0; 19];
+        (config[16], config[17], config[18]) = (0xfd, 0xfa, 0xfa);
+        let ten_bits = SampleFormat {
+            depth: (10, 10),
+            chroma_shift: Some((1, 1)),
+        };
+        assert_eq!(hevc_samples(&config), Some(ten_bits));
+        assert_eq!(hevc_samples(&config[..17]), None);
+        assert_eq!(av1_samples(&[0x81, 0x08, 0x4c]), Some(ten_bits));
+        let grey = SampleFormat {
+            depth: (8, 8),
+            chroma_shift: None,
+        };
+        assert_eq!(av1_samples(&[0x81, 0x08, 0x1c]), Some(grey));
     }
 }

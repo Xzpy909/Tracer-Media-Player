@@ -9,7 +9,7 @@ mod video;
 
 pub use audio::{AudioDecoder, Sound};
 pub use mix::{Mixer, Resampler, Speaker};
-pub use profile::profile;
+pub use profile::{SampleFormat, profile, sample_format};
 pub(crate) use source::subtitle_name;
 pub use source::{Source, SourceError};
 pub use subtitle::SubtitleDecoder;
@@ -45,6 +45,17 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Language and title, or else its number.
+    pub fn name(&self) -> String {
+        let mut parts = Vec::new();
+        parts.extend(self.language.clone());
+        parts.extend(self.title.clone());
+        if parts.is_empty() {
+            parts.push(format!("Track {}", self.index + 1));
+        }
+        parts.join(", ")
+    }
+
     /// Language, title, codec and channels.
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();

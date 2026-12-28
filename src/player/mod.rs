@@ -5,6 +5,7 @@
 //! generation, empties the queues and makes each thread start again.
 
 mod clock;
+mod measures;
 mod output;
 mod sound;
 mod subtitles;
@@ -14,12 +15,13 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::check::add_source_error;
 use crate::gaps::{Gap, GapLog};
 use crate::media::{Packet, Picture, Source, SourceError, Stream, StreamKind, obstacle};
 use clock::Clock;
+pub use measures::{Decoded, Measures, Ready, Step, Times};
 use output::Output;
 pub use subtitles::{
     Overlay, OverlayPart, SubtitleId, SubtitleTrack, SubtitleView, is_subtitle_name,
@@ -32,8 +34,6 @@ const PACKETS_AHEAD: usize = 60;
 /// How far to read ahead if one stream has nothing for a long time.
 const MOST_AHEAD: usize = 1200;
 const MOST_BYTES: usize = 192 << 20;
-/// Of how many pictures to remember the time that they took.
-const TIMES_KEPT: usize = 240;
 /// How much sound there must be to start.
 const SOUND_TO_START: i64 = SECOND / 10;
 
@@ -65,8 +65,7 @@ struct State {
     is_video_hopeless: bool,
     is_audio_done: bool,
     gaps: GapLog,
-    /// What the last pictures took to decode, in milliseconds.
-    decode_times: VecDeque<f32>,
+    measures: Measures,
     /// The end of the last picture or sound so far.
     last: i64,
 }
@@ -132,6 +131,8 @@ pub struct Player {
     dropped: u64,
     /// Whether the next picture is due whatever its time, as after a jump.
     wants_picture: bool,
+    /// When the last jump was, until there is a picture.
+    jumped: Option<Instant>,
 }
 
 impl Player {
@@ -157,8 +158,11 @@ impl Player {
                 .filter(move |s| s.kind == kind && obstacle(s).is_none());
             all.min_by_key(|stream| !stream.is_default).cloned()
         };
+        let video = choose(StreamKind::Video);
+        let format = video.as_ref().and_then(|stream| stream.video.as_ref());
+        let frame_duration = format.and_then(|format| format.frame_duration);
         let video = Lane {
-            stream: choose(StreamKind::Video),
+            stream: video,
             ..Lane::default()
         };
         let audio = Lane {
@@ -186,7 +190,7 @@ impl Player {
                 pictures: VecDeque::new(),
                 is_video_hopeless: false,
                 gaps,
-                decode_times: VecDeque::new(),
+                measures: Measures::new(frame_duration),
                 last: 0,
             }),
             changed: Condvar::new(),
@@ -223,6 +227,7 @@ impl Player {
             current: None,
             dropped: 0,
             wants_picture: true,
+            jumped: None,
         };
         player.seek(start);
         Ok(player)
@@ -297,6 +302,7 @@ impl Player {
         state.video.packets.clear();
         state.audio.packets.clear();
         state.pictures.clear();
+        state.measures.forget_key();
         state.is_read = false;
         state.is_full = false;
         state.is_video_done = state.video.stream.is_none();
@@ -310,9 +316,16 @@ impl Player {
         drop(queue);
         drop(state);
         self.wants_picture = true;
+        self.jumped = Some(Instant::now());
         self.shared.subtitles.jump(time);
         self.shared.changed.notify_all();
         self.output.shared.notify();
+    }
+
+    /// The stream that is seen.
+    pub fn video(&self) -> Option<usize> {
+        let state = self.shared.lock();
+        state.video.stream.as_ref().map(|stream| stream.index)
     }
 
     /// The stream that is heard.
@@ -405,6 +418,12 @@ impl Player {
             self.dropped += u64::from(next.is_some());
             next = state.pictures.pop_front();
         }
+        if let Some(shown) = &next {
+            state.measures.learn_duration(shown.end - shown.time);
+            if let Some(jumped) = self.jumped.take() {
+                state.measures.jump = Some(jumped.elapsed());
+            }
+        }
         self.shared.start_if_ready(&state);
         drop(state);
         if next.is_some() {
@@ -443,9 +462,44 @@ impl Player {
         self.current.as_ref()
     }
 
-    /// What the last pictures took to decode, in milliseconds.
-    pub fn decode_times(&self) -> Vec<f32> {
-        self.shared.lock().decode_times.iter().copied().collect()
+    /// How long the work took lately.
+    pub fn measures(&self) -> Measures {
+        self.shared.lock().measures.clone()
+    }
+
+    /// Adds what the window did for a picture.
+    pub fn add_time(&self, step: Step, time: Duration) {
+        self.shared.lock().measures.add(step, time);
+    }
+
+    /// What is ready to be decoded, shown and heard.
+    pub fn ready(&self) -> Ready {
+        let state = self.shared.lock();
+        let lane = if state.video.stream.is_some() {
+            &state.video
+        } else {
+            &state.audio
+        };
+        let times = || lane.packets.iter().filter_map(|packet| packet.time);
+        let length = times().max().zip(times().min());
+        let queue = self.output.shared.lock();
+        Ready {
+            packets: lane.packets.len(),
+            wanted_packets: PACKETS_AHEAD,
+            packets_length: length.map_or(0, |(last, first)| last - first),
+            pictures: state.pictures.len(),
+            wanted_pictures: video::PICTURES_AHEAD,
+            sound: queue.length(),
+            wanted_sound: sound::SOUND_AHEAD,
+            pauses: queue.pauses,
+        }
+    }
+
+    /// Channels and samples per second of the sound card.
+    pub fn sound_card(&self) -> Option<(usize, u32)> {
+        let output = &self.output.shared;
+        let is_heard = self.output.is_heard();
+        is_heard.then_some((output.channels, output.sample_rate))
     }
 
     pub fn gaps(&self) -> GapLog {
@@ -500,6 +554,8 @@ fn read(shared: &Shared, mut source: Source) {
     let mut generation = 0;
     let mut selected = Vec::new();
     let mut errors = 0;
+    // Time spent since the last packet that counts.
+    let mut spent = Duration::ZERO;
     loop {
         let mut state = shared.lock();
         while !state.is_closing
@@ -531,14 +587,26 @@ fn read(shared: &Shared, mut source: Source) {
         }
         drop(state);
 
+        let start = Instant::now();
         let packet = source.next_packet();
+        spent += start.elapsed();
         let mut state = shared.lock();
         if state.generation != generation {
             continue;
         }
         match packet {
             Ok(Some(packet)) => {
-                let State { video, audio, .. } = &mut *state;
+                let State {
+                    video,
+                    audio,
+                    measures,
+                    ..
+                } = &mut *state;
+                let lead = video.stream.as_ref().or(audio.stream.as_ref());
+                if lead.is_some_and(|stream| stream.index == packet.stream) {
+                    let length = packet.duration.unwrap_or_else(|| measures.limit());
+                    measures.add_for(Step::Read, std::mem::take(&mut spent), length);
+                }
                 let lane = [video, audio].into_iter().find(|lane| {
                     lane.stream
                         .as_ref()

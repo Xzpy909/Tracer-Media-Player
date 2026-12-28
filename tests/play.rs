@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tracer_player::check::check;
 use tracer_player::gaps::GapKind;
 use tracer_player::media::StreamKind;
-use tracer_player::player::Player;
+use tracer_player::player::{Player, Step};
 
 const MILLI: i64 = 1_000_000;
 
@@ -108,6 +108,26 @@ fn plays_in_time() {
         player.play();
         assert_eq!(next_picture(&mut player), 0);
     }
+}
+
+#[test]
+fn measures_what_it_does() {
+    let mut player = open("h264_aac.mp4", 0);
+    next_picture(&mut player);
+    player.play();
+    while player.is_playing() {
+        player.tick();
+        sleep(Duration::from_millis(2));
+    }
+    let measures = player.measures();
+    assert_eq!(measures.pictures.len(), 50);
+    assert_eq!(measures.limit(), 40 * MILLI);
+    assert!(measures.pictures[0].is_key);
+    assert!(measures.pictures.iter().all(|picture| picture.bytes > 0));
+    for step in [Step::Read, Step::Video, Step::Sound] {
+        assert!(measures.step(step).average().is_some(), "{step:?}");
+    }
+    assert!(measures.bit_rate().unwrap() > 0.0);
 }
 
 #[test]
