@@ -21,6 +21,7 @@ aac-tracer = { git = "https://github.com/Xzpy909/aac-tracer", rev = "3a4599776f2
 ass-tracer = { git = "https://github.com/Xzpy909/ass-tracer", rev = "240db218834b98167c25bd4a880589e32de34df4" }
 audio-tracer = { git = "https://github.com/Xzpy909/audio-tracer", rev = "59b6718e6b696f47a15c991c862969aee12951f3" }
 av1-tracer = { git = "https://github.com/Xzpy909/av1-tracer", rev = "36ab6259912d7349a065dcd274423ecf218cba12" }
+av2-tracer = { git = "https://github.com/Xzpy909/av2-tracer", rev = "fde751e58def801dff59d3bb85e02087cb4477f5" }
 flac-tracer = { git = "https://github.com/Xzpy909/flac-tracer", rev = "57d652bddcdabcd84a40c0dd93073558c8fa5c62" }
 jpeg-tracer = { git = "https://github.com/Xzpy909/jpeg-tracer", rev = "44bf5213f64fbc96908e64631bfae2eccfa41106" }
 mkv-tracer = { git = "https://github.com/Xzpy909/mkv-tracer", rev = "dc3b572aa33fb054fd92ffa1dc716fe424d0984a" }

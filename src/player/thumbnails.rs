@@ -286,7 +286,7 @@ fn decode(decoder: &mut VideoDecoder, source: &mut Source, key: &Packet) -> Opti
         None
     };
     decoder.reset();
-    let _ = decoder.decode(&key.data, KEY);
+    let _ = decoder.decode(&key.data, KEY, key.time);
     decoder.flush();
     let alone = take(decoder);
     if alone.as_ref().is_some_and(|picture| !picture.is_damaged) {
@@ -294,7 +294,7 @@ fn decode(decoder: &mut VideoDecoder, source: &mut Source, key: &Packet) -> Opti
     }
     // Some need what comes next, such as the other field.
     decoder.reset();
-    let _ = decoder.decode(&key.data, KEY);
+    let _ = decoder.decode(&key.data, KEY, key.time);
     for tag in 1..=PICTURE_SEARCH {
         if let Some(picture) = take(decoder) {
             return Some(picture);
@@ -302,7 +302,7 @@ fn decode(decoder: &mut VideoDecoder, source: &mut Source, key: &Packet) -> Opti
         let Ok(Some(packet)) = source.next_packet() else {
             break;
         };
-        let _ = decoder.decode(&packet.data, tag as i64);
+        let _ = decoder.decode(&packet.data, tag as i64, packet.time);
     }
     decoder.flush();
     take(decoder).or(alone)

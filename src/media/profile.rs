@@ -1,5 +1,6 @@
 //! Reads from the decoder configuration which variant of a codec it is.
 
+use super::av2::chroma_shift;
 use super::{Codec, Stream};
 
 /// Profile and level for people to read, such as `High, level 4.1`.
@@ -9,6 +10,7 @@ pub fn profile(stream: &Stream) -> Option<String> {
         Codec::H264 => h264(config),
         Codec::Hevc => hevc(config),
         Codec::Av1 => av1(config),
+        Codec::Av2 => av2(config),
         Codec::Aac => aac(config),
         _ => None,
     }
@@ -33,6 +35,7 @@ pub fn sample_format(stream: &Stream) -> Option<SampleFormat> {
     match stream.codec {
         Codec::Hevc => hevc_samples(config),
         Codec::Av1 => av1_samples(config),
+        Codec::Av2 => av2_samples(config),
         _ => None,
     }
 }
@@ -62,6 +65,14 @@ fn av1_samples(config: &[u8]) -> Option<SampleFormat> {
     Some(SampleFormat {
         depth: (depth, depth),
         chroma_shift: (flags & 0x10 == 0).then_some(shift),
+    })
+}
+
+fn av2_samples(config: &[u8]) -> Option<SampleFormat> {
+    let info = av2_tracer::read_info(config).ok()?;
+    Some(SampleFormat {
+        depth: (info.bit_depth, info.bit_depth),
+        chroma_shift: chroma_shift(info.layout),
     })
 }
 
@@ -119,6 +130,27 @@ fn av1(config: &[u8]) -> Option<String> {
     let level = codes & 31;
     let name = ["Main", "High", "Professional"].get(usize::from(codes >> 5))?;
     Some(format!("{name}, level {}.{}", 2 + level / 4, level % 4))
+}
+
+/// The sequence header, with the names of the AV2 specification, annex A.
+fn av2(config: &[u8]) -> Option<String> {
+    let info = av2_tracer::read_info(config).ok()?;
+    let name = match info.profile {
+        0 => "Main 4:2:0 10 IP0".into(),
+        1 => "Main 4:2:0 10 IP1".into(),
+        2 => "Main 4:2:0 10 IP2".into(),
+        3 => "Main 4:2:2 10 IP1".into(),
+        4 => "Main 4:4:4 10 IP1".into(),
+        other => format!("profile {other}"),
+    };
+    let tier = if info.high_tier { ", High tier" } else { "" };
+    // The first levels only have two steps each.
+    let (level, step) = match info.level {
+        level @ 0..6 => (2 + level / 2, level % 2),
+        level @ 6..22 => (5 + (level - 6) / 4, (level - 6) % 4),
+        _ => return Some(format!("{name}{tier}, no level")),
+    };
+    Some(format!("{name}{tier}, level {level}.{step}"))
 }
 
 /// `AudioSpecificConfig` of MPEG-4, section 1.6.

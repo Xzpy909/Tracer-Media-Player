@@ -185,7 +185,10 @@ impl Pictures {
         loop {
             match self.decoder.next_picture() {
                 Ok(Some(picture)) => {
-                    let times = picture.tag.and_then(|tag| self.times.remove(&tag));
+                    let times = match picture.tag {
+                        Some(tag) => self.times.remove(&tag),
+                        None => Some((0, self.usual().unwrap_or(SECOND / 24), true)),
+                    };
                     let Some((mut start, mut end, is_open)) = times else {
                         continue;
                     };
@@ -214,12 +217,10 @@ impl Pictures {
             match self.source.next_packet() {
                 Ok(Some(packet)) => {
                     let time = packet.time.unwrap_or(self.next_time);
-                    let usual = self
-                        .stream
-                        .video
-                        .as_ref()
-                        .and_then(|video| video.frame_duration);
-                    let duration = packet.duration.or(usual).filter(|&length| length > 0);
+                    let duration = packet
+                        .duration
+                        .or(self.usual())
+                        .filter(|&length| length > 0);
                     self.next_time = time + duration.unwrap_or(SECOND / 24);
                     let shown = time.max(packet.shown.start)..self.next_time.min(packet.shown.end);
                     let tag = self.next_tag;
@@ -227,7 +228,7 @@ impl Pictures {
                     let is_open = packet.time.is_none();
                     self.times.insert(tag, (shown.start, shown.end, is_open));
                     self.times.retain(|&known, _| known + 256 > tag);
-                    if let Err(trouble) = self.decoder.decode(&packet.data, tag) {
+                    if let Err(trouble) = self.decoder.decode(&packet.data, tag, packet.time) {
                         self.report(trouble, time);
                     }
                 }
@@ -242,6 +243,11 @@ impl Pictures {
                 }
             }
         }
+    }
+
+    /// How long a picture is shown, if the file tells.
+    fn usual(&self) -> Option<i64> {
+        self.stream.video.as_ref()?.frame_duration
     }
 
     fn flush(&mut self) {

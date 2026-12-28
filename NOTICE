@@ -26,6 +26,8 @@ Some contain parts from elsewhere, whose notices and licenses are in the reposit
   SpatialAudioBridge and OpenJOC (Apache License 2.0). See the NOTICE of audio-tracer.
 - av1-tracer: tables from the AV1 Bitstream & Decoding Process Specification, Copyright 2018, The
   Alliance for Open Media.
+- av2-tracer: tables from the AV2 Bitstream & Decoding Process Specification, Copyright 2026, Alliance
+  for Open Media.
 - opus-tracer: tables and algorithms from libopus, Copyright 2001-2023 Xiph.Org, Skype Limited and
   others, under the 3-clause BSD license. See LICENSE-LIBOPUS of opus-tracer.
 - video-tracer: values of the tables for VC-3 (DNxHD) from FFmpeg.

@@ -1,6 +1,7 @@
 //! Files and decoders, with one shape for all tracers.
 
 mod audio;
+mod av2;
 mod convert;
 mod mix;
 mod older;
@@ -32,7 +33,7 @@ pub const EXTENSIONS: &[&str] = &[
     "mkv", "webm", "mka", "mp4", "m4v", "mov", "m4a", "f4v", "ts", "m2ts", "mts", "mpg", "mpeg",
     "vob", "vro", "m2v", "m1v", "avi", "divx", "flv", "wmv", "wma", "asf", "rm", "rmvb", "ogv",
     "ogg", "ogm", "dv", "gxf", "lxf", "mxf", "wtv", "dvr-ms", "pva", "ty", "tmf", "tivo", "nut",
-    "y4m", "bik", "smk", "fli", "flc", "pmf", "usm", "nsv", "viv",
+    "y4m", "ivf", "obu", "bik", "smk", "fli", "flc", "pmf", "usm", "nsv", "viv",
 ];
 
 /// One of the tracks in a file.
@@ -106,6 +107,8 @@ pub enum Codec {
     H264,
     Hevc,
     Av1,
+    /// The configuration is the OBUs, as they are in packets.
+    Av2,
     Vp8,
     Vp9,
     /// One of the many formats of `video-tracer`.
@@ -146,6 +149,7 @@ impl Codec {
             Codec::H264 => "r264-tracer",
             Codec::Hevc => "r265-tracer",
             Codec::Av1 => "av1-tracer",
+            Codec::Av2 => "av2-tracer",
             Codec::Vp8 | Codec::Vp9 => "vpx-tracer",
             Codec::Older(_) => "video-tracer",
             Codec::Aac => "aac-tracer",

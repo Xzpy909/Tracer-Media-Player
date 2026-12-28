@@ -13,6 +13,7 @@ use mkv_tracer::{MkvFile, TrackKind as MkvKind};
 use mp4_tracer::{Codec as Mp4Codec, FourCc, TrackKind as Mp4Kind};
 use subtitle_tracer::Format;
 
+use super::av2::{self, Av2File};
 use super::older::{Header, codec_in_mp4, config_in_mp4, older_name};
 use super::other;
 use super::raw::{RawFormat, UNCOMPRESSED, unknown_pixels};
@@ -20,6 +21,9 @@ use super::wave::wave_codec;
 use super::{
     ALWAYS, AudioFormat, Codec, Coding, Color, Packet, PcmFormat, Stream, StreamKind, VideoFormat,
 };
+
+/// Packets to look at for how long an AV2 picture takes.
+pub(super) const LOOK: usize = 64;
 
 /// An open file.
 pub struct Source {
@@ -34,6 +38,7 @@ enum Reader {
     Mkv(Box<MkvFile<Input>>),
     Mp4(Box<mp4_tracer::Reader<Input>>),
     Other(video_container_tracer::Reader<Input>),
+    Av2(Av2File),
 }
 
 /// A file that stops being readable on demand, because looking for the next
@@ -120,6 +125,23 @@ impl Source {
     /// Opens a file. While `is_stopped` is true, reading fails. Afterwards it
     /// can go on.
     pub fn open_stoppable(path: &Path, is_stopped: Arc<AtomicBool>) -> Result<Source, SourceError> {
+        let mut source = Source::open_as_is(path, is_stopped.clone())?;
+        let streams = source.streams.iter();
+        let is_open = |stream: &&Stream| {
+            let video = stream.video.as_ref();
+            let has_duration = video.is_some_and(|video| video.frame_duration.is_some());
+            stream.codec == Codec::Av2 && !(has_duration && stream.config.is_some())
+        };
+        let open: Vec<usize> = streams.filter(is_open).map(|stream| stream.index).collect();
+        for index in open {
+            let mut again = Source::open_as_is(path, is_stopped.clone())?;
+            again.select(&[index]);
+            source.streams[index].look_at_av2(&mut again);
+        }
+        Ok(source)
+    }
+
+    fn open_as_is(path: &Path, is_stopped: Arc<AtomicBool>) -> Result<Source, SourceError> {
         let mut file = File::open(path)?;
         let mut start = Vec::new();
         (&file).take(other::START).read_to_end(&mut start)?;
@@ -148,6 +170,16 @@ impl Source {
                 duration: reader.duration().filter(|&duration| duration > 0),
                 title: None,
                 reader: Reader::Other(reader),
+            });
+        }
+        if Av2File::detect(&start) {
+            let (file, stream, duration) = Av2File::open(file)?;
+            return Ok(Source {
+                streams: vec![stream],
+                selected: Vec::new(),
+                duration: Some(duration).filter(|&duration| duration > 0),
+                title: None,
+                reader: Reader::Av2(file),
             });
         }
         let what = match &start[..] {
@@ -197,6 +229,7 @@ impl Source {
             Reader::Mkv(_) => "mkv-tracer",
             Reader::Mp4(_) => "mp4-tracer",
             Reader::Other(_) => "video-container-tracer",
+            Reader::Av2(_) => "av2-tracer",
         }
     }
 
@@ -206,6 +239,7 @@ impl Source {
             Reader::Mkv(_) => "MKV",
             Reader::Mp4(_) => "MP4",
             Reader::Other(reader) => other::format_name(reader.format()),
+            Reader::Av2(file) => file.format(),
         }
     }
 
@@ -252,6 +286,8 @@ impl Source {
             }
             Reader::Mp4(file) => file.select(streams),
             Reader::Other(file) => file.select(streams),
+            // There is only one.
+            Reader::Av2(_) => {}
         }
     }
 
@@ -284,6 +320,7 @@ impl Source {
             }
             Reader::Mp4(file) => file.seek(Duration::from_nanos(time.unsigned_abs())),
             Reader::Other(file) => file.seek(time)?,
+            Reader::Av2(file) => file.seek(time),
         }
         Ok(())
     }
@@ -301,10 +338,14 @@ impl Source {
                     .iter()
                     .position(|track| track.number == number);
                 let stream = stream.unwrap_or(usize::MAX);
+                let video = self.streams.get(stream);
+                let video = video.filter(|stream| stream.codec == Codec::Av2);
+                // It can be that of several pictures there.
+                let picture = video.and_then(|stream| stream.video.as_ref()?.frame_duration);
                 Ok(Some(Packet {
                     stream,
                     time: frame.time(),
-                    duration: frame.duration(),
+                    duration: picture.or(frame.duration()),
                     is_key: frame.is_key(),
                     shown: if frame.is_invisible() { 0..0 } else { ALWAYS },
                     trim_start: 0,
@@ -338,6 +379,28 @@ impl Source {
                 }))
             }
             Reader::Other(file) => Ok(file.next_packet()?.map(other::packet)),
+            Reader::Av2(file) => file.next_packet(),
+        }
+    }
+}
+
+impl Stream {
+    /// Learns from the first packets of an AV2 stream what the container leaves out.
+    /// Without that, it still plays.
+    fn look_at_av2(&mut self, source: &mut Source) {
+        let mut times = Vec::new();
+        while times.len() < LOOK
+            && let Ok(Some(packet)) = source.next_packet()
+        {
+            if self.config.is_none() && times.is_empty() {
+                self.config = av2::sequence_headers(&packet.data);
+            }
+            times.push(packet.time.unwrap_or(0));
+        }
+        if let Some(video) = &mut self.video
+            && video.frame_duration.is_none()
+        {
+            video.frame_duration = av2::picture_duration(times);
         }
     }
 }
@@ -430,6 +493,11 @@ fn mkv_stream(index: usize, track: &mkv_tracer::Track) -> Stream {
         "V_MPEG4/ISO/AVC" => (Codec::H264, "H.264"),
         "V_MPEGH/ISO/HEVC" => (Codec::Hevc, "HEVC"),
         "V_AV1" => (Codec::Av1, "AV1"),
+        "V_AV2" => {
+            // Only the packets have the headers.
+            config = None;
+            (Codec::Av2, "AV2")
+        }
         "V_VP8" => (Codec::Vp8, "VP8"),
         "V_VP9" => (Codec::Vp9, "VP9"),
         "V_MPEG1" => (Codec::Older(video_tracer::Codec::Mpeg2), "MPEG-1 video"),
@@ -598,6 +666,8 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
         Some(Mp4Codec::Vorbis) => (Codec::Vorbis, "Vorbis"),
         Some(Mp4Codec::ALaw) => (Codec::ALaw, "A-law"),
         Some(Mp4Codec::MuLaw) => (Codec::MuLaw, "µ-law"),
+        // `au02` has its headers only in the packets.
+        _ if format == "av02" || format == "au02" => (Codec::Av2, "AV2"),
         _ if format == "ima4" => (Codec::Adpcm, "ADPCM"),
         _ if format == "mlpa" => (Codec::TrueHd, "TrueHD"),
         _ => match (subtitles, older) {
@@ -622,6 +692,9 @@ fn mp4_stream(index: usize, track: &mp4_tracer::Track) -> Stream {
                 description.extension(FourCc(*b"vttC")).map(<[u8]>::to_vec)
             }
             (_, Some(_)) => config_in_mp4(description),
+            _ if codec == Codec::Av2 => description
+                .extension(FourCc(*b"av2C"))
+                .and_then(av2::config_in_mp4),
             _ => description.config().map(<[u8]>::to_vec),
         }),
         language: track.language().and_then(known_language),
