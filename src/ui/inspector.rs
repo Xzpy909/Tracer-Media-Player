@@ -530,7 +530,7 @@ fn trouble_if(is_bad: bool) -> Color32 {
 
 fn average(pictures: &[Decoded]) -> Option<f32> {
     let sum: f32 = pictures.iter().map(|picture| picture.millis).sum();
-    (!pictures.is_empty()).then(|| sum / pictures.len() as f32)
+    (!pictures.is_empty()).then_some(sum / pictures.len() as f32)
 }
 
 /// The stream of a kind that is played, or else the first one.

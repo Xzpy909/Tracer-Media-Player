@@ -81,7 +81,7 @@ impl Times {
 
     pub fn average(&self) -> Option<f32> {
         let sum: f32 = self.list.iter().sum();
-        (!self.list.is_empty()).then(|| sum / self.list.len() as f32)
+        (!self.list.is_empty()).then_some(sum / self.list.len() as f32)
     }
 
     pub fn slowest(&self) -> Option<f32> {
@@ -178,7 +178,7 @@ impl Measures {
     pub fn bit_rate(&self) -> Option<f64> {
         let bytes: usize = self.pictures.iter().map(|picture| picture.bytes).sum();
         let seconds = self.pictures.len() as f64 * self.limit() as f64 / SECOND as f64;
-        (seconds > 0.0).then(|| bytes as f64 * 8.0 / seconds)
+        (seconds > 0.0).then_some(bytes as f64 * 8.0 / seconds)
     }
 }
 
