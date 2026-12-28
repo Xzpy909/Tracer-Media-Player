@@ -16,7 +16,7 @@ use crate::gaps::Gap;
 use crate::media::{Stream, StreamKind, obstacle};
 use crate::player::Player;
 
-pub(super) const PILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 107);
+const PILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 107);
 pub(super) const HOVER: Color32 = Color32::from_rgba_premultiplied(28, 28, 28, 28);
 pub(super) const CREAM: Color32 = Color32::from_rgb(0xff, 0xf1, 0xcf);
 pub(super) const FAINT: Color32 = Color32::from_rgb(0xb8, 0xae, 0xa4);
@@ -39,6 +39,10 @@ const VOLUME_SLIDER: f32 = 72.0;
 const SEEK_GROW: f32 = 0.15;
 /// How long the playhead tells how far the keyboard has jumped.
 const SKIP_SHOWN: Duration = Duration::from_millis(900);
+/// How long the playhead takes to get there, in seconds.
+const GLIDE_TIME: f32 = 0.25;
+/// How long it takes to grow for that, and to bounce when a jump is added.
+const SKIP_GROW: f32 = 0.2;
 /// How long the sign for play or pause in the middle takes to appear, when it
 /// starts to go, and how long that takes, in seconds.
 const FLASH_IN: f32 = 0.39;
@@ -95,7 +99,6 @@ pub struct View<'a> {
     pub volume: f32,
     pub is_muted: bool,
     pub is_fullscreen: bool,
-    pub is_maximized: bool,
     pub is_panel_open: bool,
     /// From 0 for hidden to 1.
     pub opacity: f32,
@@ -110,6 +113,23 @@ pub struct View<'a> {
 struct Skip {
     seconds: i64,
     last: Instant,
+    /// Whether it adds to one that was shown already.
+    is_more: bool,
+}
+
+/// The way of the playhead after a jump.
+struct Glide {
+    /// How far it was behind at the start, in nanoseconds.
+    offset: f64,
+    start: Instant,
+}
+
+impl Glide {
+    /// How far it is behind now, or nothing if it has arrived.
+    fn rest(&self) -> Option<f64> {
+        let part = self.start.elapsed().as_secs_f32() / GLIDE_TIME;
+        (part < 1.0).then(|| self.offset * f64::from(1.0 - egui::emath::easing::cubic_out(part)))
+    }
 }
 
 impl Skip {
@@ -128,6 +148,7 @@ pub struct Controls {
     /// Where the mouse was last on the seek bar.
     hover: f32,
     skip: Option<Skip>,
+    glide: Option<Glide>,
     /// Whether it plays since the last change, and when that was.
     flash: Option<(bool, Instant)>,
     /// When the video was clicked, while that may become a double click.
@@ -159,6 +180,17 @@ impl Controls {
         self.skip = Some(Skip {
             seconds: seconds + before.map_or(0, |skip| skip.seconds),
             last: Instant::now(),
+            is_more: before.is_some(),
+        });
+    }
+
+    /// Lets the playhead move to another time instead of appearing there.
+    pub fn glide(&mut self, from: i64, to: i64) {
+        // It may still be on its way from the last jump.
+        let rest = self.glide.as_ref().and_then(Glide::rest).unwrap_or(0.0);
+        self.glide = Some(Glide {
+            offset: (from - to) as f64 + rest,
+            start: Instant::now(),
         });
     }
 
@@ -189,13 +221,13 @@ impl Controls {
         if let Some(folder) = folder {
             frame::body(ui, window, view, &mut actions);
             folder.show(ui, window, &mut actions);
-            frame::buttons(ui, window, view, false, &mut actions);
+            frame::buttons(ui, window, view, &mut actions);
             return actions;
         }
         let Some(player) = player else {
             frame::body(ui, window, view, &mut actions);
             start_screen(ui, window, view, &mut actions);
-            frame::buttons(ui, window, view, false, &mut actions);
+            frame::buttons(ui, window, view, &mut actions);
             return actions;
         };
         let background = ui.interact(window, Id::unique("video"), Sense::click_and_drag());
@@ -247,11 +279,16 @@ impl Controls {
         if player.missing_video().is_none() {
             self.draw_flash(ui, window.center());
         }
+        let is_skipping = self.skip.as_ref().is_some_and(Skip::is_shown);
+        let skip_opacity =
+            ui.ctx()
+                .animate_bool_with_time(Id::unique("skip bar"), is_skipping, SKIP_GROW);
         if view.opacity > 0.0 {
             ui.multiply_opacity(view.opacity);
             self.bar(ui, window, player, view, &mut actions);
-        } else if self.skip.as_ref().is_some_and(Skip::is_shown) {
+        } else if skip_opacity > 0.0 {
             // A jump with the keyboard shows where it went, and nothing else.
+            ui.multiply_opacity(skip_opacity);
             let y = seek_bar_y(window);
             self.seek_bar(ui, window, y, player, view, &mut actions);
         }
@@ -340,7 +377,7 @@ impl Controls {
         let mut right = window.right() - EDGE;
         if !view.is_fullscreen {
             right = window.right() - frame::BUTTONS - 8.0;
-            frame::buttons(ui, window, view, true, actions);
+            frame::buttons(ui, window, view, actions);
         }
         let mut width = right - name.x - 8.0;
         if view.has_folder {
@@ -546,8 +583,15 @@ impl Controls {
         let label_opacity = egui::emath::easing::quadratic_out(part);
         let height = egui::lerp(4.0..=6.0, growth);
         let line = Rect::from_center_size(area.center(), vec2(area.width(), height));
-        let position = self.drag.unwrap_or_else(|| player.position());
-        let part = (position as f64 / duration as f64).clamp(0.0, 1.0) as f32;
+        let mut position = self.drag.unwrap_or_else(|| player.position()) as f64;
+        let rest = self.glide.as_ref().and_then(Glide::rest);
+        if let Some(rest) = rest.filter(|_| self.drag.is_none()) {
+            position += rest;
+            ui.ctx().request_repaint();
+        } else {
+            self.glide = None;
+        }
+        let part = (position / duration as f64).clamp(0.0, 1.0) as f32;
         let end = left + (right - left) * part;
         ui.painter()
             .rect_filled(line, height / 2.0, Color32::from_white_alpha(60));
@@ -613,13 +657,10 @@ impl Controls {
             let left = SKIP_SHOWN.saturating_sub(skip.last.elapsed());
             ui.ctx().request_repaint_after(left);
         }
-        let ease = egui::emath::easing::cubic_out;
-        let growth = ui.ctx().animate_bool_with_time_and_easing(
-            Id::unique("skip"),
-            shown.is_some(),
-            0.15,
-            ease,
-        );
+        let part = ui
+            .ctx()
+            .animate_bool_with_time(Id::unique("skip"), shown.is_some(), SKIP_GROW);
+        let growth = egui::emath::easing::cubic_out(part);
         let Some(skip) = self.skip.as_ref().filter(|_| growth > 0.0) else {
             ui.painter().circle_filled(center, radius, PLAYED);
             return;
@@ -634,14 +675,26 @@ impl Controls {
         job.append(&skip_label(skip.seconds), 0.0, format);
         let label = ui.fonts_mut(|fonts| fonts.layout_job(job));
         let full = vec2((label.size().x + 18.0).max(38.0), 32.0);
-        let size = Vec2::splat(2.0 * radius) * (1.0 - growth) + full * growth;
+        // It swells a little beyond its size, at first and with each jump more.
+        let bounce = if skip.is_more {
+            skip.last.elapsed().as_secs_f32() / SKIP_GROW
+        } else {
+            part
+        };
+        if bounce < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let swell = 1.0 + 0.14 * (bounce.min(1.0) * std::f32::consts::PI).sin();
+        let size = Vec2::splat(2.0 * radius) * (1.0 - growth) + full * growth * swell;
         // It stays inside the window at both ends of the bar.
         let room = window.shrink2(vec2(size.x / 2.0 + 2.0, 0.0));
         let center = pos2(center.x.max(room.left()).min(room.right()), center.y);
         let place = Rect::from_center_size(center, size);
-        ui.painter().rect_filled(place, size.y / 2.0, PLAYED);
-        // The same shape again in thin strips, each a bit more pink.
         let start = egui::lerp(place.x_range(), FADE_START);
+        ui.painter_at(place.expand(1.0).with_max_x(start))
+            .rect_filled(place, size.y / 2.0, PLAYED);
+        // The rest of the shape in thin strips, each a bit more pink. Nothing
+        // overlaps, which would show while it fades.
         let strips = 8;
         let x_at = |strip: i32| egui::lerp(start..=place.right(), strip as f32 / strips as f32);
         for strip in 0..strips {
@@ -848,10 +901,17 @@ fn shade(ui: &Ui, window: Rect) {
 /// The played part of the seek bar, which turns pink towards its end.
 fn draw_played(ui: &Ui, line: Rect) {
     let painter = ui.painter();
-    painter.rect_filled(line, line.height() / 2.0, PLAYED);
     let fade = line.with_min_x(egui::lerp(line.x_range(), FADE_START));
     // Rectangles are moved to whole pixels, but not meshes.
     let fade = fade.round_to_pixels(ui.ctx().pixels_per_point());
+    let round = (line.height() / 2.0) as u8;
+    let corners = egui::CornerRadius {
+        nw: round,
+        sw: round,
+        ..Default::default()
+    };
+    // The playhead covers the other end.
+    painter.rect_filled(line.with_max_x(fade.left()), corners, PLAYED);
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(fade.left_top(), PLAYED);
     mesh.colored_vertex(fade.left_bottom(), PLAYED);
@@ -1291,6 +1351,20 @@ mod tests {
         assert_eq!(controls.skip.unwrap().seconds, -5);
     }
 
+    #[test]
+    fn playhead_glides_to_its_place() {
+        let mut controls = Controls::default();
+        controls.glide(10, 1_010);
+        let rest = controls.glide.as_ref().unwrap().rest().unwrap();
+        assert!((-1000.0..-500.0).contains(&rest), "{rest}");
+        // Going back at once leaves nearly nothing to do.
+        controls.glide(1_010, 10);
+        let glide = controls.glide.as_mut().unwrap();
+        assert!((0.0..500.0).contains(&glide.offset), "{}", glide.offset);
+        glide.start -= Duration::from_secs(1);
+        assert_eq!(glide.rest(), None);
+    }
+
     /// The volume control alone in a window, with a mouse.
     struct Bench {
         context: egui::Context,
@@ -1316,7 +1390,6 @@ mod tests {
                 volume: 0.5,
                 is_muted: false,
                 is_fullscreen: false,
-                is_maximized: false,
                 is_panel_open: false,
                 opacity: 1.0,
                 error: None,

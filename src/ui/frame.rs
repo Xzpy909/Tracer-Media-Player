@@ -1,16 +1,16 @@
 //! What Windows would draw around the window: the buttons at the top right, what
 //! moves the window, and the edges that resize it.
 
-use egui::{Color32, Id, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Color32, Id, PointerButton, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use winit::window::ResizeDirection;
 
-use super::controls::{Action, EDGE, HOVER, PILL, View};
+use super::controls::{Action, EDGE, HOVER, View};
 
 /// Height of the buttons, and the width of each.
 const HEIGHT: f32 = 36.0;
 const WIDTH: f32 = 40.0;
 /// How much of the top right corner the buttons take up.
-pub(super) const BUTTONS: f32 = 3.0 * WIDTH + EDGE;
+pub(super) const BUTTONS: f32 = 2.0 * WIDTH + EDGE;
 /// Where things below the buttons can start.
 pub(super) const BELOW: f32 = EDGE + HEIGHT + 8.0;
 const CLOSE: Color32 = Color32::from_rgb(0xe8, 0x11, 0x23);
@@ -50,87 +50,65 @@ pub(super) fn top(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>)
     }
 }
 
-/// Minimize, maximize and close. `is_on_video` is whether they need to be
-/// readable on any picture.
-pub(super) fn buttons(
-    ui: &Ui,
-    window: Rect,
-    view: &View,
-    is_on_video: bool,
-    actions: &mut Vec<Action>,
-) {
+/// Minimize and close.
+pub(super) fn buttons(ui: &Ui, window: Rect, view: &View, actions: &mut Vec<Action>) {
     if view.is_fullscreen {
         return;
     }
     let corner = pos2(window.right() - BUTTONS, window.top() + EDGE);
-    let group = Rect::from_min_size(corner, vec2(3.0 * WIDTH, HEIGHT));
-    let fill = if is_on_video {
-        PILL
-    } else {
-        Color32::from_white_alpha(20)
-    };
-    ui.painter().rect_filled(group, HEIGHT / 2.0, fill);
-    for (index, (name, action)) in [
-        ("minimize", Action::Minimize),
-        ("maximize", Action::ToggleMaximize),
-        ("close", Action::CloseWindow),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let left = group.left() + WIDTH * index as f32;
-        let place = Rect::from_min_size(pos2(left, group.top()), vec2(WIDTH, HEIGHT));
-        // They can be hit up to the edge of the screen.
-        let mut area = place.with_min_y(window.top());
-        if index == 2 {
-            area.max.x = window.right();
-        }
-        let response = ui.interact(area, Id::unique(name), Sense::click());
-        if response.hovered() {
-            let color = if index == 2 { CLOSE } else { HOVER };
-            let spot = place.shrink(3.0);
-            ui.painter().rect_filled(spot, spot.height() / 2.0, color);
-        }
-        if response.clicked() {
-            actions.push(action);
-        }
-        match index {
-            0 => draw_minimize(ui, place.center()),
-            1 => draw_maximize(ui, place.center(), view.is_maximized),
-            _ => draw_close(ui, place.center()),
-        }
+    let minimize = Rect::from_min_size(corner, vec2(WIDTH, HEIGHT));
+    let close = minimize.translate(vec2(WIDTH, 0.0));
+    // They can be hit up to the edge of the screen.
+    let areas = [
+        minimize.with_min_y(window.top()),
+        close.with_min_y(window.top()).with_max_x(window.right()),
+    ];
+    if button(ui, minimize, areas[0], "minimize", HOVER) {
+        actions.push(Action::Minimize);
     }
+    draw_minimize(ui, minimize.center());
+    if button(ui, close, areas[1], "close", CLOSE) {
+        actions.push(Action::CloseWindow);
+    }
+    draw_close(ui, close.center());
+}
+
+/// A button without a picture, which can be hit in all of `area`. Returns
+/// whether it was clicked.
+fn button(ui: &Ui, place: Rect, area: Rect, name: &str, hover: Color32) -> bool {
+    let response = ui.interact(area, Id::unique(name), Sense::click());
+    if response.hovered() {
+        let spot = place.shrink(3.0);
+        ui.painter().rect_filled(spot, spot.height() / 2.0, hover);
+    }
+    response.clicked()
 }
 
 const LINE: Stroke = Stroke {
     width: 1.5,
     color: Color32::WHITE,
 };
+/// Below each line, so that it can be seen on a bright picture.
+const SHADOW: Stroke = Stroke {
+    width: 4.0,
+    color: Color32::from_black_alpha(55),
+};
 
 fn draw_minimize(ui: &Ui, center: Pos2) {
-    let line = Rect::from_center_size(center, vec2(11.0, LINE.width));
-    ui.painter().rect_filled(line, 0.0, LINE.color);
-}
-
-fn draw_maximize(ui: &Ui, center: Pos2, is_maximized: bool) {
-    let painter = ui.painter();
-    if !is_maximized {
-        let frame = Rect::from_center_size(center, vec2(11.0, 11.0));
-        painter.rect_stroke(frame, 2.0, LINE, StrokeKind::Inside);
-        return;
+    for stroke in [SHADOW, LINE] {
+        let size = vec2(11.0 + stroke.width - LINE.width, stroke.width);
+        let line = Rect::from_center_size(center, size);
+        ui.painter()
+            .rect_filled(line, stroke.width / 2.0, stroke.color);
     }
-    let front = Rect::from_center_size(center + vec2(-1.5, 1.5), vec2(9.0, 9.0));
-    painter.rect_stroke(front, 2.0, LINE, StrokeKind::Inside);
-    // The part of the window behind that is not covered.
-    let points = [(-2.5, -5.0), (3.0, -5.0), (5.0, -3.0), (5.0, 2.5)];
-    let points = points.map(|(x, y)| center + vec2(x, y)).to_vec();
-    painter.add(egui::Shape::line(points, LINE));
 }
 
 fn draw_close(ui: &Ui, center: Pos2) {
-    for y in [-5.0, 5.0] {
-        ui.painter()
-            .line_segment([center + vec2(-5.0, y), center + vec2(5.0, -y)], LINE);
+    for stroke in [SHADOW, LINE] {
+        for y in [-5.0, 5.0] {
+            ui.painter()
+                .line_segment([center + vec2(-5.0, y), center + vec2(5.0, -y)], stroke);
+        }
     }
 }
 
