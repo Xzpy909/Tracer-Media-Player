@@ -130,3 +130,7 @@ graphics card with all their bits, and a shader turns them into RGB.
 The fonts are [Roboto](https://github.com/googlefonts/roboto-classic) and
 [Roboto Mono](https://github.com/googlefonts/robotomono), under the SIL Open Font
 License in `src/ui/fonts/OFL.txt`. They are built into the program.
+
+## Credit
+
+[NOTICE](NOTICE) names this project and the work of others that is in the program.
