@@ -79,7 +79,7 @@ fn gets_one_picture_from_ffmpeg() {
 #[test]
 fn sorts_the_gaps_of_a_folder() {
     let videos = find_videos(&clip("")).unwrap();
-    assert_eq!(videos.len(), 17);
+    assert_eq!(videos.len(), 18);
     let mut report = FolderReport::default();
     for video in &videos {
         report.check_file(video, None);
@@ -88,12 +88,12 @@ fn sorts_the_gaps_of_a_folder() {
     let copy = Path::new("Moonforge.mkv");
     let other = tracer_player::check::check(&clip("prores_pcm.mov"), None).unwrap();
     report.add_report(copy, &other);
-    assert_eq!((report.checked, report.clean), (18, 15));
+    assert_eq!((report.checked, report.clean), (19, 16));
     let files: Vec<usize> = report.gaps.iter().map(|gap| gap.files.len()).collect();
-    assert_eq!(files, [2, 1, 1]);
+    assert_eq!(files, [2, 1]);
     let text = report.text();
     assert!(text.contains("2 files: ProRes"), "{text}");
-    assert!(text.contains("1 file: mp3-tracer"), "{text}");
+    assert!(text.contains("1 file: MPEG-4 Part 2"), "{text}");
     assert!(
         !text.contains("Moonforge") && !text.contains(".avi"),
         "{text}"

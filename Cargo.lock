@@ -170,7 +170,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 [[package]]
 name = "audio-tracer"
 version = "0.1.0"
-source = "git+https://github.com/Xzpy909/audio-tracer?rev=fa64bf8e673f4f36457a38dd309102fda8856a0b#fa64bf8e673f4f36457a38dd309102fda8856a0b"
+source = "git+https://github.com/Xzpy909/audio-tracer?rev=59b6718e6b696f47a15c991c862969aee12951f3#59b6718e6b696f47a15c991c862969aee12951f3"
 
 [[package]]
 name = "autocfg"
