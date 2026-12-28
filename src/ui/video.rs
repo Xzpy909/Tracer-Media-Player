@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use wgpu::util::DeviceExt;
 
-use crate::media::{Color, Picture, Samples, VideoFormat};
+use crate::media::{Color, Light, Picture, Samples, ToRgb, VideoFormat};
 
 /// The picture that is shown, and how to draw it.
 pub struct VideoRenderer {
@@ -307,75 +307,7 @@ pub fn fit(shape: (f32, f32), window: (f32, f32)) -> [f32; 4] {
 }
 
 fn convert_settings(picture: &Picture, container: Color) -> ConvertSettings {
-    let color = picture
-        .color
-        .or(container)
-        .guess(picture.width, picture.height);
-    let is_full = color.full_range == Some(true);
-    // Turns sample values into 0 to 1 for luma, and -0.5 to 0.5 for color.
-    let luma = |black: f32, steps: f32| {
-        let unit = f32::from(1u16 << (picture.depth.0 - 8));
-        let most = (1u32 << picture.depth.0) as f32 - 1.0;
-        if is_full {
-            (1.0 / most, 0.0)
-        } else {
-            (1.0 / (steps * unit), -black / steps)
-        }
-    };
-    let (y_factor, y_offset) = luma(16.0, 219.0);
-    let unit = f32::from(1u16 << (picture.depth.1 - 8));
-    let c_factor = if is_full {
-        1.0 / ((1u32 << picture.depth.1) as f32 - 1.0)
-    } else {
-        1.0 / (224.0 * unit)
-    };
-    let c_offset = -128.0 * unit * c_factor;
-
-    let has_color = picture.planes.len() >= 3;
-    let weights = match color.matrix {
-        1 => (0.2126, 0.0722),
-        4 => (0.30, 0.11),
-        7 => (0.212, 0.087),
-        9 | 10 => (0.2627, 0.0593),
-        _ => (0.299, 0.114),
-    };
-    let rows = match color.matrix {
-        // The planes are green, blue and red.
-        0 if has_color => {
-            let row = |plane: usize| {
-                let mut row = [0.0, 0.0, 0.0, y_offset];
-                row[plane] = y_factor;
-                row
-            };
-            [row(2), row(0), row(1)]
-        }
-        matrix => {
-            let row = |cb: f32, cr: f32| {
-                let (cb, cr) = if has_color { (cb, cr) } else { (0.0, 0.0) };
-                [
-                    y_factor,
-                    cb * c_factor,
-                    cr * c_factor,
-                    y_offset + (cb + cr) * c_offset,
-                ]
-            };
-            if matrix == 8 {
-                // YCgCo.
-                [row(-1.0, 1.0), row(1.0, 0.0), row(-1.0, -1.0)]
-            } else {
-                let (red, blue): (f32, f32) = weights;
-                let green = 1.0 - red - blue;
-                [
-                    row(0.0, 2.0 * (1.0 - red)),
-                    row(
-                        -2.0 * (1.0 - blue) * blue / green,
-                        -2.0 * (1.0 - red) * red / green,
-                    ),
-                    row(2.0 * (1.0 - blue), 0.0),
-                ]
-            }
-        }
-    };
+    let to_rgb = ToRgb::new(picture, container);
     let direction = |shift: u8, is_at_edge: bool| {
         let count = f32::from(1u8 << shift);
         let offset = if is_at_edge { 0.0 } else { (1.0 - count) / 2.0 };
@@ -384,15 +316,15 @@ fn convert_settings(picture: &Picture, container: Color) -> ConvertSettings {
     let (x_factor, x_offset) = direction(picture.chroma_shift.0, picture.is_chroma_at_edge.0);
     let (y_place, y_shift) = direction(picture.chroma_shift.1, picture.is_chroma_at_edge.1);
     ConvertSettings {
-        rows,
+        rows: to_rgb.rows,
         chroma: [x_factor, y_place, x_offset, y_shift],
-        transfer: match (color.transfer, color.primaries) {
-            (16, _) => 1,
-            (18, _) => 2,
-            (_, 9) => 3,
-            _ => 0,
+        transfer: match to_rgb.light {
+            Light::Usual => 0,
+            Light::Pq => 1,
+            Light::Hlg => 2,
+            Light::UsualBt2020 => 3,
         },
-        has_color: has_color.into(),
+        has_color: to_rgb.has_color.into(),
         unused: [0; 2],
     }
 }

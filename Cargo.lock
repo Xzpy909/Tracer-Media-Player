@@ -1227,6 +1227,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-tracer"
+version = "0.1.0"
+source = "git+https://github.com/Xzpy909/jpeg-tracer?rev=44bf5213f64fbc96908e64631bfae2eccfa41106#44bf5213f64fbc96908e64631bfae2eccfa41106"
+
+[[package]]
 name = "js-sys"
 version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2760,6 +2765,7 @@ dependencies = [
  "egui-winit",
  "flac-tracer",
  "fontdb",
+ "jpeg-tracer",
  "mkv-tracer",
  "mp4-tracer",
  "opus-tracer",

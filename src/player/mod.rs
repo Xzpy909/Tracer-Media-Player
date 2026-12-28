@@ -1,7 +1,8 @@
 //! Plays a file in time.
 //!
 //! Three threads work for the player: one reads the file, one decodes the
-//! pictures and one the sound. Subtitles have two of their own. Short queues join them. A jump raises the
+//! pictures and one the sound. Subtitles have two of their own, and one makes
+//! small pictures for the seek bar. Short queues join them. A jump raises the
 //! generation, empties the queues and makes each thread start again.
 
 mod clock;
@@ -9,6 +10,7 @@ mod measures;
 mod output;
 mod sound;
 mod subtitles;
+mod thumbnails;
 mod video;
 
 use std::collections::VecDeque;
@@ -19,13 +21,16 @@ use std::time::{Duration, Instant};
 
 use crate::check::add_source_error;
 use crate::gaps::{Gap, GapLog};
-use crate::media::{Packet, Picture, Source, SourceError, Stream, StreamKind, obstacle};
+use crate::media::{
+    Packet, Picture, SmallPicture, Source, SourceError, Stream, StreamKind, obstacle,
+};
 use clock::Clock;
 pub use measures::{Decoded, Measures, Ready, Step, Times};
 use output::Output;
 pub use subtitles::{
     Overlay, OverlayPart, SubtitleId, SubtitleTrack, SubtitleView, is_subtitle_name,
 };
+pub use thumbnails::clean_up_thumbnails;
 
 const SECOND: i64 = 1_000_000_000;
 
@@ -84,6 +89,7 @@ struct Shared {
     changed: Condvar,
     output: Arc<output::Shared>,
     subtitles: subtitles::Shared,
+    thumbnails: thumbnails::Shared,
     /// Tells the window that there is something new to see.
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -97,6 +103,16 @@ impl Shared {
         self.changed
             .wait(state)
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether playing goes well enough for other work.
+    fn has_time_to_spare(&self) -> bool {
+        let state = self.lock();
+        let queue = self.output.lock();
+        state.is_video_done
+            || state.is_video_hopeless
+            || state.pictures.len() >= video::PICTURES_AHEAD / 2
+            || !(queue.is_playing || queue.is_waiting)
     }
 
     /// Lets the clock run if it should, and if there is enough to play.
@@ -199,6 +215,7 @@ impl Player {
             changed: Condvar::new(),
             output: output.shared.clone(),
             subtitles: subtitles::Shared::new(path, &streams),
+            thumbnails: thumbnails::Shared::default(),
             wake: Box::new(wake),
         });
         let spawn = |name: &str, work: Box<dyn FnOnce(&Shared) + Send>| {
@@ -219,6 +236,11 @@ impl Player {
         spawn(
             "subtitle files",
             Box::new(|shared| shared.find_subtitle_files()),
+        )?;
+        let file = path.to_owned();
+        spawn(
+            "thumbnails",
+            Box::new(move |shared| thumbnails::make(shared, &file)),
         )?;
         let mut player = Player {
             shared,
@@ -395,6 +417,28 @@ impl Player {
         self.shared.subtitles.overlay()
     }
 
+    /// Starts to make small pictures of the whole video that fit in a box, given
+    /// in pixels. Only the first call counts.
+    pub fn start_thumbnails(&self, most: (usize, usize)) {
+        self.shared.thumbnails.start(most);
+    }
+
+    /// Tells which time is pointed at, so that its small picture comes first.
+    /// The window is woken up when there are new ones.
+    pub fn want_thumbnail(&self, time: Option<i64>) {
+        self.shared.thumbnails.want(time);
+    }
+
+    /// The small picture to show for a time, as the time of its key frame.
+    pub fn best_thumbnail(&self, time: i64) -> Option<i64> {
+        self.shared.thumbnails.best(time)
+    }
+
+    /// Reads the small picture of a key frame.
+    pub fn load_thumbnail(&self, key: i64) -> Option<SmallPicture> {
+        self.shared.thumbnails.load(key)
+    }
+
     /// Whether everything was played.
     pub fn is_at_end(&self) -> bool {
         let state = self.shared.lock();
@@ -551,6 +595,7 @@ impl Drop for Player {
         self.shared.lock().is_closing = true;
         self.shared.changed.notify_all();
         self.shared.subtitles.close();
+        self.shared.thumbnails.close();
         self.output.shared.notify();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
