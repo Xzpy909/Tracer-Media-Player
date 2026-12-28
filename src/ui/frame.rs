@@ -7,7 +7,7 @@ use winit::window::ResizeDirection;
 use super::controls::{Action, EDGE, HOVER, View};
 
 /// Height of the buttons, and the width of each.
-const HEIGHT: f32 = 36.0;
+pub(super) const HEIGHT: f32 = 36.0;
 const WIDTH: f32 = 40.0;
 /// How much of the top right corner the buttons take up.
 pub(super) const BUTTONS: f32 = 2.0 * WIDTH + EDGE;

@@ -29,6 +29,7 @@ struct Arguments {
     at: Option<i64>,
     until: Option<i64>,
     is_paused: bool,
+    is_updated: bool,
     is_check: bool,
     is_compare: bool,
     tolerance: u32,
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
         file: arguments.files.into_iter().next(),
         start: arguments.at.unwrap_or(0),
         is_paused: arguments.is_paused,
+        is_updated: arguments.is_updated,
     };
     if let Err(error) = ui::run(options) {
         attach_console();
@@ -184,6 +186,8 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Argument
             Some("--at") => parsed.at = time("--at")?,
             Some("--until") => parsed.until = time("--until")?,
             Some("--paused") => parsed.is_paused = true,
+            // The updater starts the new version with it.
+            Some("--updated") => parsed.is_updated = true,
             Some("--check") => parsed.is_check = true,
             Some("--compare") => parsed.is_compare = true,
             Some("--report") => {

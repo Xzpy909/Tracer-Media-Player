@@ -12,12 +12,14 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
 
 use super::compare::{Comparison, Look};
-use super::controls::{Action, COVERED, Controls, View};
+use super::controls::{Action, COVERED, Controls, EDGE, View};
 use super::folder::FolderCheck;
-use super::frame::edge_at;
+use super::frame::{self, edge_at};
+use super::updater::UpdateScreen;
 use super::video::{VideoRenderer, fit, shape_of};
 use crate::media::{EXTENSIONS, StreamKind};
 use crate::player::{Player, Step, SubtitleView, is_subtitle_name};
+use crate::update::{self, Updater};
 
 const SECOND: i64 = 1_000_000_000;
 /// How long the controls stay after the last movement of the mouse.
@@ -32,6 +34,8 @@ pub struct Options {
     pub start: i64,
     /// Whether to wait at the start.
     pub is_paused: bool,
+    /// Whether an update has just started this version.
+    pub is_updated: bool,
 }
 
 /// What other threads tell the event loop.
@@ -109,6 +113,11 @@ struct Open {
     /// The edge of the window under the mouse.
     edge: Option<ResizeDirection>,
     has_more_fonts: bool,
+    update: UpdateScreen,
+    /// Whether the video goes on when the update no longer covers it.
+    plays_after_update: bool,
+    /// What is held above the window.
+    held: Option<PathBuf>,
 }
 
 struct Graphics {
@@ -188,10 +197,14 @@ impl ApplicationHandler<Message> for App {
         if self.open.is_some() {
             return;
         }
-        match Open::new(events, self.proxy.clone()) {
+        match Open::new(events, self.proxy.clone(), self.options.is_updated) {
             Ok(mut open) => {
                 if let Some(file) = self.options.file.take() {
-                    open.open_path(&file, self.options.start, !self.options.is_paused);
+                    let plays = !self.options.is_paused;
+                    // First it says that it is updated.
+                    open.plays_after_update = plays && self.options.is_updated;
+                    let plays = plays && !self.options.is_updated;
+                    open.open_path(&file, self.options.start, plays);
                 }
                 self.open = Some(open);
             }
@@ -236,6 +249,7 @@ impl Open {
     fn new(
         events: &ActiveEventLoop,
         proxy: EventLoopProxy<Message>,
+        is_updated: bool,
     ) -> Result<Open, Box<dyn std::error::Error>> {
         let attributes = Window::default_attributes()
             .with_title("Tracer Player")
@@ -267,6 +281,10 @@ impl Open {
         let other = VideoRenderer::new(&graphics.device, format);
         window.set_visible(true);
         window.request_redraw();
+        let program = std::env::current_exe()?;
+        update::clean_up(program.clone());
+        let updater = Updater::new(update::usual_folder(), program, waker(&proxy));
+        let update = UpdateScreen::new(updater, is_updated);
         Ok(Open {
             player: None,
             graphics,
@@ -298,6 +316,9 @@ impl Open {
             is_cursor_shown: true,
             edge: None,
             has_more_fonts: false,
+            update,
+            plays_after_update: false,
+            held: None,
         })
     }
 
@@ -317,11 +338,7 @@ impl Open {
 
     /// Something for other threads to call when there is news.
     fn waker(&self) -> impl Fn() + Send + Sync + 'static {
-        let proxy = self.proxy.clone();
-        move || {
-            // It only fails when the window is gone.
-            let _ = proxy.send_event(Message::Wake);
-        }
+        waker(&self.proxy)
     }
 
     fn open_file(&mut self, path: &Path, start: i64, plays: bool) {
@@ -563,7 +580,25 @@ impl Open {
         match &event {
             WindowEvent::Resized(size) => self.graphics.resize(*size),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::DroppedFile(path) => return self.open_path(&path.clone(), 0, true),
+            WindowEvent::DroppedFile(path) => {
+                self.held = None;
+                // An update is not left by accident.
+                if !self.update.is_large() {
+                    self.open_path(&path.clone(), 0, true);
+                }
+                return;
+            }
+            WindowEvent::HoveredFile(path) => {
+                self.held = Some(path.clone());
+                return self.window.request_redraw();
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.held = None;
+                return self.window.request_redraw();
+            }
+            // The sources in the list are typed.
+            WindowEvent::KeyboardInput { event, .. }
+                if self.update.is_list() && event.logical_key != Key::Named(NamedKey::Escape) => {}
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     self.press(event);
@@ -663,7 +698,16 @@ impl Open {
             .player
             .as_ref()
             .is_some_and(|player| !player.is_playing());
+        if self.update.is_large() {
+            match event.logical_key.as_ref() {
+                Key::Named(NamedKey::Escape) => self.act(Action::CloseUpdate),
+                Key::Character("q" | "Q") => self.act(Action::CloseWindow),
+                _ => {}
+            }
+            return;
+        }
         match event.logical_key.as_ref() {
+            Key::Character("u" | "U") if is_control => self.act(Action::ShowUpdate),
             Key::Character("o" | "O") if is_control => self.act(Action::OpenFile),
             Key::Character("i" | "I") if is_control => self.act(Action::TogglePanel),
             Key::Character("d" | "D") if is_control => self.act(Action::ToggleCompare),
@@ -850,8 +894,53 @@ impl Open {
                     comparison.split = split;
                 }
             }
+            Action::ShowUpdate => {
+                let player = self.player.as_mut().filter(|player| player.is_playing());
+                self.plays_after_update = player.is_some();
+                player.into_iter().for_each(Player::pause);
+                self.update.open();
+            }
+            Action::CloseUpdate => {
+                self.update.close();
+                self.play_on();
+            }
+            Action::KeepWatching => {
+                self.update.make_small();
+                self.plays_after_update = true;
+                self.play_on();
+            }
+            Action::Restart => self.restart(),
         }
         self.window.request_redraw();
+    }
+
+    /// Goes on after an update has covered the video.
+    fn play_on(&mut self) {
+        if std::mem::take(&mut self.plays_after_update) {
+            self.player.iter_mut().for_each(Player::play);
+        }
+        // The controls are there again for a moment.
+        self.active = Instant::now();
+    }
+
+    /// Starts the new version where this one stops.
+    fn restart(&mut self) {
+        let mut command = std::process::Command::new(self.update.updater().program());
+        command.arg("--updated");
+        if let Some(player) = &self.player {
+            let time = player.position().max(0);
+            command.arg(&self.path);
+            command.args(["--at", &format!("{}.{:09}", time / SECOND, time % SECOND)]);
+            if !self.plays_after_update {
+                command.arg("--paused");
+            }
+        }
+        if let Err(error) = command.spawn() {
+            self.update
+                .fail(format!("The new version cannot be started: {error}"));
+        } else {
+            self.act(Action::CloseWindow);
+        }
     }
 
     fn ask_for_file(&self) {
@@ -919,16 +1008,20 @@ impl Open {
         if self.volume > 0.0 && !self.controls.is_volume_dragged() {
             self.last_volume = self.volume;
         }
-        let opacity = self.opacity();
+        let is_covered = self.update.is_large();
+        let opacity = if is_covered { 0.0 } else { self.opacity() };
         self.advance_subtitles(opacity);
         let area = self.video_area();
         let input = self.egui.take_egui_input(&self.window);
+        let is_fullscreen = self.window.fullscreen().is_some();
+        let corner = if is_fullscreen { EDGE } else { frame::BUTTONS };
+        let circle = if self.update.is_small() { 40.0 } else { 0.0 };
         let view = View {
             name: &self.name,
             volume: self.volume,
             is_muted: self.is_muted,
-            is_fullscreen: self.window.fullscreen().is_some(),
-            is_panel_open: self.is_panel_open,
+            is_fullscreen,
+            is_panel_open: self.is_panel_open && !is_covered,
             opacity,
             error: self.error.as_deref(),
             comparison: self.comparison.as_ref(),
@@ -936,6 +1029,8 @@ impl Open {
             area,
             refresh_rate: self.refresh_rate(),
             file_size: self.file_size,
+            held: self.held.as_deref(),
+            taken: corner + circle,
         };
         let mut actions = Vec::new();
         let output = self.egui.egui_ctx().clone().run_ui(input, |ui| {
@@ -944,14 +1039,29 @@ impl Open {
                 draw_subtitles(ui, area, &self.subtitles);
             }
             let folder = self.folder.as_mut().filter(|_| self.is_folder_shown);
-            actions.extend(self.controls.show(ui, self.player.as_ref(), folder, &view));
+            let window = ui.max_rect();
+            // The other screens would be too much below an update.
+            if !is_covered || (self.player.is_some() && folder.is_none()) {
+                actions.extend(self.controls.show(ui, self.player.as_ref(), folder, &view));
+            }
+            if is_covered {
+                let has_video = self.player.is_some() && !self.is_folder_shown;
+                self.update.show(ui, window, has_video, &mut actions);
+                frame::buttons(ui, window, &view, &mut actions);
+            } else if self.update.is_small() && opacity > 0.0 {
+                let y = window.top() + EDGE + frame::HEIGHT / 2.0;
+                let place = egui::pos2(window.right() - corner, y);
+                ui.multiply_opacity(opacity);
+                self.update.show_small(ui, place, &mut actions);
+            }
         });
         self.egui.handle_platform_output_with_event_loop(
             &self.window,
             events,
             output.platform_output,
         );
-        let shows_cursor = opacity > 0.0 || self.is_panel_open || self.is_folder_shown;
+        let shows_cursor =
+            opacity > 0.0 || is_covered || self.is_panel_open || self.is_folder_shown;
         if shows_cursor != self.is_cursor_shown {
             self.window.set_cursor_visible(shows_cursor);
             self.is_cursor_shown = shows_cursor;
@@ -1052,16 +1162,6 @@ impl Open {
             let mut buffers =
                 self.renderer
                     .update_buffers(device, queue, &mut encoder, jobs, &screen);
-            let back = if self.video.has_picture() {
-                wgpu::Color::BLACK
-            } else {
-                wgpu::Color {
-                    r: 0.078,
-                    g: 0.067,
-                    b: 0.059,
-                    a: 1.0,
-                }
-            };
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1069,7 +1169,7 @@ impl Open {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(back),
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -1106,6 +1206,14 @@ impl Open {
             self.renderer.free_texture(id);
         }
         waited
+    }
+}
+
+fn waker(proxy: &EventLoopProxy<Message>) -> impl Fn() + Send + Sync + 'static {
+    let proxy = proxy.clone();
+    move || {
+        // It only fails when the window is gone.
+        let _ = proxy.send_event(Message::Wake);
     }
 }
 
