@@ -195,7 +195,7 @@ impl Work<'_> {
             self.shared.lock().measures.add_key(time);
         }
         let start = Instant::now();
-        let result = decoder.decode(&packet.data, tag);
+        let result = decoder.decode(&packet.data, tag, packet.time);
         self.spend(start.elapsed());
         if let Err(trouble) = result {
             self.report(trouble, Some(time));
@@ -230,7 +230,15 @@ impl Work<'_> {
         self.has_picture = true;
         self.has_ever_worked = true;
         self.decoded += 1;
-        let mut times = picture.tag.and_then(|tag| self.times.remove(&tag));
+        let mut times = match picture.tag {
+            Some(tag) => self.times.remove(&tag),
+            None => Some(Times {
+                shown: Some((0, self.frame_duration.unwrap_or(SECOND / 24))),
+                is_open: true,
+                bytes: 0,
+                is_key: false,
+            }),
+        };
         if let Some(times) = &mut times
             && let Some((start, end)) = &mut times.shown
         {

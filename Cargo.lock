@@ -184,6 +184,11 @@ version = "0.2.0"
 source = "git+https://github.com/Xzpy909/av1-tracer?rev=36ab6259912d7349a065dcd274423ecf218cba12#36ab6259912d7349a065dcd274423ecf218cba12"
 
 [[package]]
+name = "av2-tracer"
+version = "0.1.0"
+source = "git+https://github.com/Xzpy909/av2-tracer?rev=fde751e58def801dff59d3bb85e02087cb4477f5#fde751e58def801dff59d3bb85e02087cb4477f5"
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2753,6 +2758,7 @@ dependencies = [
  "ass-tracer",
  "audio-tracer",
  "av1-tracer",
+ "av2-tracer",
  "bytemuck",
  "cpal",
  "egui",

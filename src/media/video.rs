@@ -7,13 +7,15 @@
 use std::collections::VecDeque;
 use std::thread::available_parallelism;
 
+use super::av2::Av2;
 use super::raw::Raw;
 use super::{Codec, Color, Stream, Trouble, TroubleKind, guard, obstacle};
 
 /// A decoded picture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
-    /// The tag of the packet it was in.
+    /// The tag of the packet it was in. Without one, it follows the picture before,
+    /// because AV2 packets can have several of them.
     pub tag: Option<i64>,
     pub width: usize,
     pub height: usize,
@@ -47,7 +49,11 @@ pub enum Samples {
 }
 
 impl Plane {
-    fn words<'a>(width: usize, height: usize, rows: impl Iterator<Item = &'a [u16]>) -> Plane {
+    pub(super) fn words<'a>(
+        width: usize,
+        height: usize,
+        rows: impl Iterator<Item = &'a [u16]>,
+    ) -> Plane {
         let mut samples = Vec::with_capacity(width * height);
         rows.take(height)
             .for_each(|row| samples.extend_from_slice(row));
@@ -72,6 +78,8 @@ impl Plane {
 
 /// What the tracers have in common.
 pub(super) trait Adapter: Send {
+    /// Tells when the picture of the next packet is shown, if it is known.
+    fn set_time(&mut self, _time: Option<i64>) {}
     fn decode(&mut self, data: &[u8], tag: i64) -> Result<(), Trouble>;
     /// Gives a picture as soon as one can be had without waiting.
     fn next(&mut self) -> Result<Option<Picture>, Trouble>;
@@ -102,8 +110,12 @@ impl VideoDecoder {
     }
 
     /// Takes a packet. Pictures come out of [`next_picture`](Self::next_picture), often later.
-    pub fn decode(&mut self, data: &[u8], tag: i64) -> Result<(), Trouble> {
-        let result = guard(|| self.adapter.decode(data, tag));
+    /// Some decoders need the `time` of the packet to tell which picture is its own.
+    pub fn decode(&mut self, data: &[u8], tag: i64, time: Option<i64>) -> Result<(), Trouble> {
+        let result = guard(|| {
+            self.adapter.set_time(time);
+            self.adapter.decode(data, tag)
+        });
         self.renew_after_crash(&result);
         result
     }
@@ -151,6 +163,7 @@ fn new_adapter(stream: &Stream) -> Result<Box<dyn Adapter>, Trouble> {
         Codec::H264 => Box::new(H264::new(config, stream.has_start_codes)?),
         Codec::Hevc => Box::new(Hevc::new(config, stream.has_start_codes)?),
         Codec::Av1 => Box::new(Av1::new(config)),
+        Codec::Av2 => Box::new(Av2::new(config)),
         Codec::Vp8 => Box::new(Vp8::new()),
         Codec::Vp9 => Box::new(Vp9::new()),
         Codec::Older(codec) => Box::new(Older::new(codec, stream)?),

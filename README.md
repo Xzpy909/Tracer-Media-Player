@@ -10,7 +10,7 @@ M2TS, MPG, VOB, AVI, FLV, WMV, OGV, OGM, RM, MXF, NUT, WTV and more.
 | | Tracer |
 | --- | --- |
 | Containers | `mkv-tracer`, `mp4-tracer`, `video-container-tracer` |
-| Video | `av1-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer`, and `video-tracer` for all older and professional formats |
+| Video | `av1-tracer`, `av2-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer`, and `video-tracer` for all older and professional formats |
 | Sound | `aac-tracer`, `opus-tracer`, `flac-tracer`, and `audio-tracer` for PCM, ADPCM, AC-3, E-AC-3, DTS, TrueHD, MP1, MP2, MP3, ALAC, Vorbis, WavPack and WMA |
 | Subtitles | `subtitle-tracer`, and `ass-tracer`, which draws all text |
 
@@ -19,6 +19,12 @@ Atmos and DTS:X play as their normal channels.
 `video-tracer` decodes MPEG-1, MPEG-2, MPEG-4 Part 2 (DivX, Xvid), Microsoft MPEG-4, WMV, VC-1,
 H.263, Sorenson Spark, ProRes, Motion JPEG, DNxHD, DV, FFV1, HuffYUV, Ut Video, Theora, VP3,
 VP6 and Cinepak. Interlaced video is shown as it is, with both fields at once.
+
+AV2 plays from WebM and MKV, from MP4 as in the
+[draft for it](https://github.com/AOMediaCodec/av2-isobmff), and from bare `.ivf` and `.obu` files,
+which `av2-tracer` reads itself. OBU files do not say how fast they are, so they play with 30 pictures
+per second. Bare files are read into memory as a whole. FFmpeg may not know AV2, and then it cannot
+be compared.
 
 Uncompressed video needs no tracer, only a container: Y4M, or AVI, MOV, MKV, NUT and MXF. The
 player sorts the samples itself, for YUV and grey pictures with 8 to 16 bits and for RGB. The

@@ -35,12 +35,15 @@ fn next_picture(player: &mut Player) -> i64 {
 
 /// Clips with 50 pictures and 2 seconds of sound, and their tracers for the
 /// container and the sound.
-const CLIPS: [(&str, &str, Option<&str>); 33] = [
+const CLIPS: [(&str, &str, Option<&str>); 36] = [
     ("h264_aac.mp4", "mp4-tracer", Some("aac-tracer")),
     ("hevc_opus.mkv", "mkv-tracer", Some("opus-tracer")),
     ("vp9_opus.webm", "mkv-tracer", Some("opus-tracer")),
     ("vp8.webm", "mkv-tracer", None),
     ("av1.mp4", "mp4-tracer", None),
+    ("av2.webm", "mkv-tracer", None),
+    ("av2.mp4", "mp4-tracer", None),
+    ("av2.ivf", "av2-tracer", None),
     ("lossless_flac.mkv", "mkv-tracer", Some("flac-tracer")),
     ("h264_dts.mkv", "mkv-tracer", Some("audio-tracer")),
     ("h264_truehd.mkv", "mkv-tracer", Some("audio-tracer")),
@@ -204,7 +207,9 @@ fn jumps_to_the_right_picture() {
         let shift = first + i64::from(first > 0);
         let mut player = open(name, (1500 + shift) * MILLI);
         assert_eq!(next_picture(&mut player), 1480 + first, "{name}");
-        for (target, expected) in [(100, 80), (1990, 1960), (1000, 1000), (990, 960)] {
+        // The length in this file leaves out the last packet, which has two pictures.
+        let last = if name == "av2.webm" { 1920 } else { 1960 };
+        for (target, expected) in [(100, 80), (1990, last), (1000, 1000), (990, 960)] {
             player.seek((target + shift) * MILLI);
             assert_eq!(
                 next_picture(&mut player),

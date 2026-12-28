@@ -165,7 +165,7 @@ impl Lane {
         let result = match &mut self.decoder {
             Decoder::Video(decoder) => {
                 self.times.push(time);
-                decoder.decode(data, self.times.len() as i64 - 1)
+                decoder.decode(data, self.times.len() as i64 - 1, time)
             }
             Decoder::Audio(decoder) => decoder
                 .decode(data)
