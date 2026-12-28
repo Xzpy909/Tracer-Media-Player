@@ -47,55 +47,79 @@ fn agrees_with_ffmpeg() {
         "hevc_opus.mkv",
         "vp8.webm",
         "vp9_opus.webm",
+        "mpeg2.mkv",
+        "mpeg4.mp4",
+        "mpeg4_avi.mkv",
+        "cinepak.mov",
+        "huffyuv_rgb.mkv",
+        "prores.mkv",
+        "theora.mkv",
+        "wmv2.mkv",
         "lossless_flac.mkv",
         "h264_ac3.ts",
         "hevc_eac3.m2ts",
         // These have no times for some pictures.
         "h264_adpcm.avi",
         "h264_wma.wmv",
+        "mpeg2_mp2.mpg",
+        "mpeg4_adpcm.avi",
+        "wmv2_wma.wmv",
+        "spark.flv",
+        "theora_vorbis.ogv",
     ] {
         assert_eq!(count(name, &settings), 50, "{name}");
     }
+    assert_eq!(count("prores_pcm.mov", &settings), 10);
     settings.start = 1000 * MILLISECOND;
     settings.until = Some(1200 * MILLISECOND);
-    for name in ["hevc_opus.mkv", "h264_ac3.ts", "h264_adpcm.avi"] {
+    for name in [
+        "hevc_opus.mkv",
+        "mpeg4_avi.mkv",
+        "h264_ac3.ts",
+        "h264_adpcm.avi",
+        "mpeg2_mp2.mpg",
+        "mpeg4_adpcm.avi",
+        "wmv2_wma.wmv",
+    ] {
         assert_eq!(count(name, &settings), 5, "{name}");
     }
-    let gap = compare(&clip("prores_pcm.mov"), &settings, |_| true);
-    assert!(gap.unwrap_err().contains("no tracer for ProRes"));
+    let gap = compare(&clip("animation_pcm.mov"), &settings, |_| true);
+    assert!(gap.unwrap_err().contains("no tracer for rle"));
 }
 
 #[test]
 fn gets_one_picture_from_ffmpeg() {
     let Some(ffmpeg) = ffmpeg() else { return };
     let time = 1480 * MILLISECOND;
-    let (found, picture) = reference(&ffmpeg, &clip("h264_aac.mp4"), time).unwrap();
+    let (found, picture) = reference(&ffmpeg, &clip("h264_aac.mp4"), time, None).unwrap();
     assert_eq!(found, time);
     assert_eq!(picture.planes.len(), 3);
+    // The times in this one are those of an AVI file.
+    let (found, _) = reference(&ffmpeg, &clip("mpeg4_avi.mkv"), time, None).unwrap();
+    assert_eq!(found, time);
     let end = 5000 * MILLISECOND;
-    assert!(reference(&ffmpeg, &clip("h264_aac.mp4"), end).is_err());
+    assert!(reference(&ffmpeg, &clip("h264_aac.mp4"), end, None).is_err());
 }
 
 #[test]
 fn sorts_the_gaps_of_a_folder() {
     let videos = find_videos(&clip("")).unwrap();
-    assert_eq!(videos.len(), 18);
+    assert_eq!(videos.len(), 32);
     let mut report = FolderReport::default();
     for video in &videos {
         report.check_file(video, None);
     }
     // The same gap in another file.
     let copy = Path::new("Moonforge.mkv");
-    let other = tracer_player::check::check(&clip("prores_pcm.mov"), None).unwrap();
+    let other = tracer_player::check::check(&clip("animation_pcm.mov"), None).unwrap();
     report.add_report(copy, &other);
-    assert_eq!((report.checked, report.clean), (19, 16));
+    assert_eq!((report.checked, report.clean), (33, 31));
     let files: Vec<usize> = report.gaps.iter().map(|gap| gap.files.len()).collect();
-    assert_eq!(files, [2, 1]);
+    assert_eq!(files, [2]);
     let text = report.text();
-    assert!(text.contains("2 files: ProRes"), "{text}");
-    assert!(text.contains("1 file: MPEG-4 Part 2"), "{text}");
+    assert!(text.contains("2 files: rle"), "{text}");
     assert!(
-        !text.contains("Moonforge") && !text.contains(".avi"),
+        !text.contains("Moonforge") && !text.contains(".mov"),
         "{text}"
     );
 }

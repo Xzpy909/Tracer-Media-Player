@@ -5,10 +5,12 @@ use std::io::{Read, Seek};
 use subtitle_tracer::Format as SubtitleFormat;
 use video_container_tracer::{Codec as Kind, Error, Format, Reader, Track, TrackKind};
 
-use super::VideoFormat;
+use super::older::{Header, older_name};
 use super::source::{SourceError, known_language, subtitle_name};
 use super::wave::wave_codec;
-use super::{ALWAYS, AudioFormat, Codec, Color, Packet, PcmFormat, Stream, StreamKind};
+use super::{
+    ALWAYS, AudioFormat, Codec, Coding, Color, Packet, PcmFormat, Stream, StreamKind, VideoFormat,
+};
 
 /// How much of the start of a file tells its format.
 pub const START: u64 = 128 << 10;
@@ -68,7 +70,9 @@ pub fn streams<R: Read + Seek>(
     again: impl FnOnce() -> Result<Reader<R>, SourceError>,
 ) -> Result<Vec<Stream>, SourceError> {
     let tracks = reader.tracks().iter().enumerate();
-    let mut streams: Vec<Stream> = tracks.map(|(index, track)| stream(index, track)).collect();
+    let mut streams: Vec<Stream> = tracks
+        .map(|(index, track)| stream(index, track, reader.format()))
+        .collect();
     // These say neither how long a picture takes nor which layer the sound is.
     let is_open = |stream: &&Stream| {
         stream.video.is_some() && stream.codec.tracer().is_some()
@@ -149,7 +153,37 @@ fn usual_distance(mut times: Vec<i64>) -> Option<i64> {
     distances.get(distances.len() / 2).copied()
 }
 
-fn stream(index: usize, track: &Track) -> Stream {
+/// The format of a video for `video-tracer`.
+fn older_codec(track: &Track, format: Format) -> Option<video_tracer::Codec> {
+    use video_tracer::Codec as Older;
+    Some(match track.codec() {
+        Kind::Mpeg1Video | Kind::Mpeg2Video => Older::Mpeg2,
+        Kind::Mpeg4Video => Older::Mpeg4,
+        Kind::MsMpeg4V1 => Older::MsMpeg4V1,
+        Kind::MsMpeg4V2 => Older::MsMpeg4V2,
+        Kind::MsMpeg4V3 => Older::MsMpeg4V3,
+        Kind::Wmv1 => Older::Wmv1,
+        Kind::Wmv2 => Older::Wmv2,
+        Kind::Wmv3 | Kind::Vc1 => Older::Vc1,
+        Kind::H263 => Older::H263,
+        Kind::SorensonH263 => Older::SorensonSpark,
+        Kind::ProRes => Older::ProRes,
+        Kind::Mjpeg => Older::MotionJpeg,
+        Kind::DnxHd => Older::Dnxhd,
+        Kind::Dv => Older::Dv,
+        Kind::Ffv1 => Older::Ffv1,
+        Kind::Theora => Older::Theora,
+        Kind::Vp3 => Older::Vp3,
+        // The first row is at the other end there.
+        Kind::Vp6 if format == Format::Flv => Older::Vp6Flash,
+        Kind::Vp6 => Older::Vp6,
+        Kind::Vp6Alpha => Older::Vp6FlashAlpha,
+        Kind::Other if track.kind() == TrackKind::Video => Older::from_fourcc(track.fourcc()?)?,
+        _ => return None,
+    })
+}
+
+fn stream(index: usize, track: &Track, format: Format) -> Stream {
     let kind = match track.kind() {
         TrackKind::Video => StreamKind::Video,
         TrackKind::Audio => StreamKind::Audio,
@@ -163,6 +197,12 @@ fn stream(index: usize, track: &Track) -> Stream {
     let mut block = |why: &str| {
         blocked.get_or_insert_with(|| why.to_owned());
     };
+    // What these files have is all that some formats tell.
+    let header = track.windows_format().filter(|_| kind == StreamKind::Video);
+    let header = header.and_then(Header::in_bitmap);
+    let fourcc = track
+        .fourcc()
+        .or(header.as_ref().map(|header| header.fourcc));
     let windows = || track.windows_format().map(<[u8]>::to_vec);
     let subtitles = |format| (Codec::Subtitle(format), subtitle_name(format).to_owned());
     let named = |codec, name: &str| (codec, name.to_owned());
@@ -245,8 +285,15 @@ fn stream(index: usize, track: &Track) -> Stream {
             block("the player does not read whole subtitle files inside of a video yet");
             named(Codec::Other, "a subtitle file")
         }
-        kind => match track.windows_format().and_then(wave_codec) {
-            Some((codec, name, wave_config)) if track.kind() == TrackKind::Audio => {
+        kind => match (
+            older_codec(track, format),
+            track.windows_format().and_then(wave_codec),
+        ) {
+            (Some(_), _) if kind == Kind::Mpeg1Video => {
+                named(Codec::Older(video_tracer::Codec::Mpeg2), "MPEG-1 video")
+            }
+            (Some(codec), _) => named(Codec::Older(codec), older_name(codec, fourcc)),
+            (_, Some((codec, name, wave_config))) if track.kind() == TrackKind::Audio => {
                 config = wave_config;
                 named(codec, name)
             }
@@ -256,6 +303,7 @@ fn stream(index: usize, track: &Track) -> Stream {
     let captions = match track.codec() {
         Kind::H264 => Some(SubtitleFormat::H264Captions),
         Kind::Hevc => Some(SubtitleFormat::HevcCaptions),
+        Kind::Mpeg2Video => Some(SubtitleFormat::Mpeg2Captions),
         _ => None,
     };
     let mut language = track.language();
@@ -275,6 +323,8 @@ fn stream(index: usize, track: &Track) -> Stream {
         captions,
         video: track.video().map(|video| {
             let (x, y) = video.pixel_aspect.unwrap_or((1, 1));
+            let size = header.as_ref().and_then(|header| header.size);
+            let (width, height) = size.unwrap_or((video.width, video.height));
             VideoFormat {
                 width: video.width,
                 height: video.height,
@@ -282,6 +332,14 @@ fn stream(index: usize, track: &Track) -> Stream {
                 rotation: 0,
                 frame_duration: None,
                 color: Color::UNKNOWN,
+                coding: Coding {
+                    width,
+                    height,
+                    fourcc,
+                    bits_per_pixel: header.as_ref().and_then(|header| header.bits_per_pixel),
+                    // The tracer finds out when pictures are shown.
+                    has_decoding_times: false,
+                },
             }
         }),
         audio: track.audio().map(|audio| AudioFormat {
@@ -296,16 +354,6 @@ fn stream(index: usize, track: &Track) -> Stream {
 /// The name of a codec without a tracer here.
 fn other_name(kind: Kind, track: &Track) -> String {
     let name = match kind {
-        Kind::Mpeg1Video => "MPEG-1 video",
-        Kind::Mpeg2Video => "MPEG-2 video",
-        Kind::Mpeg4Video => "MPEG-4 Part 2",
-        Kind::Vc1 => "VC-1",
-        Kind::MsMpeg4V1 | Kind::MsMpeg4V2 | Kind::MsMpeg4V3 => "Microsoft MPEG-4",
-        Kind::Wmv1 => "WMV 7",
-        Kind::Wmv2 => "WMV 8",
-        Kind::Wmv3 => "WMV 9",
-        Kind::Mjpeg => "Motion JPEG",
-        Kind::ProRes => "ProRes",
         Kind::Uncompressed => "uncompressed video",
         Kind::Other => {
             // The four letters or the number are all there is.

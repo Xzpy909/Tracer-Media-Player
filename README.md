@@ -10,12 +10,15 @@ M2TS, MPG, VOB, AVI, FLV, WMV, OGV, OGM, RM, MXF, NUT, WTV and more.
 | | Tracer |
 | --- | --- |
 | Containers | `mkv-tracer`, `mp4-tracer`, `video-container-tracer` |
-| Video | `av1-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer` |
+| Video | `av1-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer`, and `video-tracer` for all older and professional formats |
 | Sound | `aac-tracer`, `opus-tracer`, `flac-tracer`, and `audio-tracer` for PCM, ADPCM, AC-3, E-AC-3, DTS, TrueHD, MP1, MP2, MP3, ALAC, Vorbis, WavPack and WMA |
 | Subtitles | `subtitle-tracer`, and `ass-tracer`, which draws all text |
 
-Videos without a tracer here, such as MPEG-2, MPEG-4 Part 2, ProRes and WMV, are on
-the list of gaps. Atmos and DTS:X play as their normal channels.
+Atmos and DTS:X play as their normal channels.
+
+`video-tracer` decodes MPEG-1, MPEG-2, MPEG-4 Part 2 (DivX, Xvid), Microsoft MPEG-4, WMV, VC-1,
+H.263, Sorenson Spark, ProRes, Motion JPEG, DNxHD, DV, FFV1, HuffYUV, Ut Video, Theora, VP3,
+VP6 and Cinepak. Interlaced video is shown as it is, with both fields at once.
 
 ## Subtitles
 
@@ -26,7 +29,7 @@ kinds:
 - Tracks of the file: SRT, ASS, SSA, WebVTT, PGS, VobSub, DVB, TextST, USF and
   ARIB in MKV, tx3g, WebVTT, TTML, CEA-608 and CEA-708 in MP4, and PGS, DVB,
   Teletext and others in TS and other files.
-- Captions inside of H.264 and HEVC video. They appear in the menu once some
+- Captions inside of H.264, HEVC and MPEG-2 video. They appear in the menu once some
   were found while playing.
 - Files of their own. Those beside the video that start with its name, such as
   `Moonforge.en.srt` for `Moonforge.mkv`, are found by themselves. Others can be

@@ -152,6 +152,7 @@ fn new_adapter(stream: &Stream) -> Result<Box<dyn Adapter>, Trouble> {
         Codec::Av1 => Box::new(Av1::new(config)),
         Codec::Vp8 => Box::new(Vp8::new()),
         Codec::Vp9 => Box::new(Vp9::new()),
+        Codec::Older(codec) => Box::new(Older::new(codec, stream)?),
         _ => return Err(Trouble::new(TroubleKind::NoTracer, "this is not video")),
     })
 }
@@ -666,15 +667,169 @@ impl Adapter for Vp9 {
     }
 }
 
+struct Older {
+    decoder: video_tracer::Decoder,
+}
+
+impl Older {
+    fn new(codec: video_tracer::Codec, stream: &Stream) -> Result<Older, Trouble> {
+        let mut decoder = video_tracer::Decoder::with_threads(codec, threads());
+        if let Some(video) = &stream.video {
+            let coding = &video.coding;
+            // The configuration may only make sense with these.
+            decoder.set_size(coding.width as usize, coding.height as usize);
+            if let Some(fourcc) = coding.fourcc {
+                decoder.set_fourcc(fourcc);
+            }
+            if let Some(bits) = coding.bits_per_pixel {
+                decoder.set_bits_per_pixel(bits);
+            }
+            decoder.set_decoding_times(coding.has_decoding_times);
+        }
+        if let Some(config) = &stream.config {
+            // Some files have nothing but zeros there. The packets can have it too, and
+            // if not, decoding them fails.
+            match decoder.configure(config).map_err(trouble_older) {
+                Err(trouble) if trouble.kind == TroubleKind::Unsupported => return Err(trouble),
+                _ => {}
+            }
+        }
+        Ok(Older { decoder })
+    }
+}
+
+fn trouble_older(error: video_tracer::Error) -> Trouble {
+    let kind = match error {
+        video_tracer::Error::Unsupported(_) => TroubleKind::Unsupported,
+        video_tracer::Error::Missing(_) => TroubleKind::Missing,
+        _ => TroubleKind::Damaged,
+    };
+    Trouble::new(kind, error)
+}
+
+/// Whether the color samples lie at the left edge of those of luma, and not in
+/// the middle. The tracer does not tell, so this is what the standards say.
+fn is_chroma_at_left(codec: video_tracer::Codec) -> bool {
+    use video_tracer::Codec;
+    !matches!(
+        codec,
+        Codec::MotionJpeg
+            | Codec::H263
+            | Codec::SorensonSpark
+            | Codec::Theora
+            | Codec::Vp3
+            | Codec::Vp6
+            | Codec::Vp6Flash
+            | Codec::Vp6FlashAlpha
+    )
+}
+
+impl Adapter for Older {
+    fn decode(&mut self, data: &[u8], tag: i64) -> Result<(), Trouble> {
+        self.decoder.decode(data, Some(tag)).map_err(trouble_older)
+    }
+
+    fn next(&mut self) -> Result<Option<Picture>, Trouble> {
+        let Some(frame) = self.decoder.next_frame() else {
+            return Ok(None);
+        };
+        let (chroma_shift, is_grey) = match frame.chroma_format() {
+            video_tracer::ChromaFormat::Yuv420 => ((1, 1), false),
+            video_tracer::ChromaFormat::Yuv422 => ((1, 0), false),
+            video_tracer::ChromaFormat::Yuv444 => ((0, 0), false),
+            video_tracer::ChromaFormat::Yuv440 => ((0, 1), false),
+            video_tracer::ChromaFormat::Yuv411 => ((2, 0), false),
+            video_tracer::ChromaFormat::Yuv410 => ((2, 2), false),
+            video_tracer::ChromaFormat::Gray => ((0, 0), true),
+            other => {
+                let what = format!("the player does not know pictures with {other:?}");
+                return Err(Trouble::new(TroubleKind::Unsupported, what));
+            }
+        };
+        let plane = |index| {
+            let (width, height) = frame.plane_size(index);
+            if let Some(rows) = frame.rows_16(index) {
+                return Plane::words(width, height, rows);
+            }
+            let mut samples = Vec::with_capacity(width * height);
+            frame
+                .rows(index)
+                .into_iter()
+                .flatten()
+                .for_each(|row| samples.extend_from_slice(row));
+            Plane {
+                width,
+                height,
+                samples: Samples::Bytes(samples),
+            }
+        };
+        let color = frame.color();
+        Ok(Some(Picture {
+            tag: frame.timestamp(),
+            width: frame.width(),
+            height: frame.height(),
+            chroma_shift,
+            depth: (frame.bit_depth(0), frame.bit_depth(0)),
+            // Another plane can tell how opaque the picture is, but there is
+            // nothing behind it.
+            planes: (0..if is_grey { 1 } else { 3 }).map(plane).collect(),
+            color: Color {
+                primaries: color.primaries,
+                transfer: color.transfer,
+                matrix: color.matrix,
+                full_range: color.full_range,
+            },
+            is_chroma_at_edge: (is_chroma_at_left(self.decoder.codec()), false),
+            is_damaged: frame.is_damaged(),
+        }))
+    }
+
+    fn flush(&mut self) {
+        self.decoder.flush();
+    }
+
+    fn reset(&mut self) {
+        self.decoder.reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::StreamKind;
 
     #[test]
     fn splits_packets() {
         let data = [0, 2, 7, 8, 0, 0, 0, 9, 5];
         let found: Vec<&[u8]> = units(&data, 2).collect();
         assert_eq!(found, [&[7, 8][..], &[5]]);
+    }
+
+    #[test]
+    fn goes_on_with_a_damaged_configuration() {
+        let mut stream = Stream {
+            index: 0,
+            kind: StreamKind::Video,
+            codec: Codec::Older(video_tracer::Codec::Mpeg4),
+            codec_name: String::new(),
+            config: Some([&[0, 0, 1, 0, 0, 0, 1, 0x20][..], &[0; 10]].concat()),
+            language: None,
+            title: None,
+            is_default: true,
+            is_forced: false,
+            captions: None,
+            video: None,
+            audio: None,
+            has_start_codes: false,
+            blocked: None,
+        };
+        assert!(VideoDecoder::new(&stream).is_ok());
+        // This one is for something that nobody can decode here.
+        if let Some(config) = &mut stream.config {
+            config[8..12].copy_from_slice(&[0x07, 0, 0, 0]);
+        }
+        let trouble = VideoDecoder::new(&stream).err().unwrap();
+        assert_eq!(trouble.kind, TroubleKind::Unsupported);
     }
 
     #[test]

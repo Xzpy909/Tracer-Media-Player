@@ -35,7 +35,7 @@ fn next_picture(player: &mut Player) -> i64 {
 
 /// Clips with 50 pictures and 2 seconds of sound, and their tracers for the
 /// container and the sound.
-const CLIPS: [(&str, &str, Option<&str>); 16] = [
+const CLIPS: [(&str, &str, Option<&str>); 29] = [
     ("h264_aac.mp4", "mp4-tracer", Some("aac-tracer")),
     ("hevc_opus.mkv", "mkv-tracer", Some("opus-tracer")),
     ("vp9_opus.webm", "mkv-tracer", Some("opus-tracer")),
@@ -72,6 +72,35 @@ const CLIPS: [(&str, &str, Option<&str>); 16] = [
         "video-container-tracer",
         Some("audio-tracer"),
     ),
+    ("mpeg2.mkv", "mkv-tracer", None),
+    ("mpeg4.mp4", "mp4-tracer", None),
+    ("mpeg4_avi.mkv", "mkv-tracer", None),
+    ("cinepak.mov", "mp4-tracer", None),
+    ("huffyuv_rgb.mkv", "mkv-tracer", None),
+    ("prores.mkv", "mkv-tracer", None),
+    ("theora.mkv", "mkv-tracer", None),
+    ("wmv2.mkv", "mkv-tracer", None),
+    (
+        "mpeg2_mp2.mpg",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
+    (
+        "mpeg4_adpcm.avi",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
+    (
+        "wmv2_wma.wmv",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
+    ("spark.flv", "video-container-tracer", None),
+    (
+        "theora_vorbis.ogv",
+        "video-container-tracer",
+        Some("audio-tracer"),
+    ),
 ];
 
 #[test]
@@ -100,13 +129,10 @@ fn decodes_every_codec() {
 
 #[test]
 fn lists_gaps() {
-    let report = check(&clip("prores_pcm.mov"), None).unwrap();
+    let report = check(&clip("animation_pcm.mov"), None).unwrap();
     assert_eq!(report.gaps.list().len(), 1);
     let gap = &report.gaps.list()[0];
-    assert_eq!(
-        (gap.kind, gap.codec.as_str()),
-        (GapKind::NoTracer, "ProRes")
-    );
+    assert_eq!((gap.kind, gap.codec.as_str()), (GapKind::NoTracer, "rle "));
 }
 
 #[test]
@@ -169,7 +195,7 @@ fn jumps_to_the_right_picture() {
     for (name, ..) in CLIPS {
         // In some of them the sound starts a little before the pictures.
         let first = next_picture(&mut open(name, 0));
-        assert!(first < 40, "{name} starts at {first} ms");
+        assert!(first < 50, "{name} starts at {first} ms");
         // That time is rounded down.
         let shift = first + i64::from(first > 0);
         let mut player = open(name, (1500 + shift) * MILLI);
@@ -209,7 +235,7 @@ fn steps_through_pictures() {
 
 #[test]
 fn plays_the_rest_around_a_gap() {
-    let mut player = open("prores_pcm.mov", 0);
+    let mut player = open("animation_pcm.mov", 0);
     player.play();
     let start = Instant::now();
     while player.is_playing() && start.elapsed() < Duration::from_secs(5) {

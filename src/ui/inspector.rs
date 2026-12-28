@@ -1219,6 +1219,8 @@ fn samples_name(format: SampleFormat) -> String {
         Some((1, 0)) => "4:2:2",
         Some((0, 0)) => "4:4:4",
         Some((0, 1)) => "4:4:0",
+        Some((2, 0)) => "4:1:1",
+        Some((2, 2)) => "4:1:0",
         Some(_) => "other",
     };
     format!("{depth} {chroma}")

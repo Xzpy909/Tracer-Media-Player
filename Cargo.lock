@@ -2770,6 +2770,7 @@ dependencies = [
  "subtitle-tracer",
  "ttf-parser",
  "video-container-tracer",
+ "video-tracer",
  "vpx-tracer",
  "wgpu",
  "windows-sys 0.61.2",
@@ -2925,6 +2926,11 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "video-container-tracer"
 version = "1.0.0"
 source = "git+https://github.com/Xzpy909/video-container-tracer?rev=df0ff618b19a4a75360bef1eede6dcc328df1412#df0ff618b19a4a75360bef1eede6dcc328df1412"
+
+[[package]]
+name = "video-tracer"
+version = "1.0.0"
+source = "git+https://github.com/Xzpy909/video-tracer?rev=f0a9f5fe2b54a469b4ffc2329d68abb45e951de3#f0a9f5fe2b54a469b4ffc2329d68abb45e951de3"
 
 [[package]]
 name = "vpx-tracer"
