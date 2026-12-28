@@ -6,6 +6,7 @@ use subtitle_tracer::Format as SubtitleFormat;
 use video_container_tracer::{Codec as Kind, Error, Format, Reader, Track, TrackKind};
 
 use super::older::{Header, older_name};
+use super::raw::{RawFormat, UNCOMPRESSED, unknown_pixels};
 use super::source::{SourceError, known_language, subtitle_name};
 use super::wave::wave_codec;
 use super::{
@@ -75,7 +76,7 @@ pub fn streams<R: Read + Seek>(
         .collect();
     // These say neither how long a picture takes nor which layer the sound is.
     let is_open = |stream: &&Stream| {
-        stream.video.is_some() && stream.codec.tracer().is_some()
+        stream.video.is_some() && stream.codec != Codec::Other
             || stream.codec == Codec::Mp3 && reader.tracks()[stream.index].format_tag().is_none()
     };
     let open: Vec<usize> = streams
@@ -183,6 +184,25 @@ fn older_codec(track: &Track, format: Format) -> Option<video_tracer::Codec> {
     })
 }
 
+/// How uncompressed pictures are stored.
+fn raw_format(track: &Track, header: Option<&Header>) -> Option<RawFormat> {
+    let is_open = match track.codec() {
+        Kind::Uncompressed => true,
+        Kind::Other => track.kind() == TrackKind::Video,
+        _ => false,
+    };
+    if !is_open {
+        return None;
+    }
+    if let Some(header) = header {
+        return RawFormat::from_bitmap(header);
+    }
+    match track.fourcc() {
+        Some(fourcc) => RawFormat::from_fourcc(fourcc),
+        None => RawFormat::from_mxf(track.config()?),
+    }
+}
+
 fn stream(index: usize, track: &Track, format: Format) -> Stream {
     let kind = match track.kind() {
         TrackKind::Video => StreamKind::Video,
@@ -203,6 +223,13 @@ fn stream(index: usize, track: &Track, format: Format) -> Stream {
     let fourcc = track
         .fourcc()
         .or(header.as_ref().map(|header| header.fourcc));
+    let mut color = Color::UNKNOWN;
+    let raw = raw_format(track, header.as_ref()).map(|mut raw| {
+        if let (Format::Y4m, Some(line)) = (format, track.config()) {
+            color.full_range = raw.add_y4m(line);
+        }
+        raw
+    });
     let windows = || track.windows_format().map(<[u8]>::to_vec);
     let subtitles = |format| (Codec::Subtitle(format), subtitle_name(format).to_owned());
     let named = |codec, name: &str| (codec, name.to_owned());
@@ -297,6 +324,11 @@ fn stream(index: usize, track: &Track, format: Format) -> Stream {
                 config = wave_config;
                 named(codec, name)
             }
+            _ if let Some(raw) = raw => named(Codec::Raw(raw), UNCOMPRESSED),
+            _ if kind == Kind::Uncompressed => {
+                block(&unknown_pixels(fourcc));
+                named(Codec::Other, UNCOMPRESSED)
+            }
             _ => (Codec::Other, other_name(kind, track)),
         },
     };
@@ -331,7 +363,7 @@ fn stream(index: usize, track: &Track, format: Format) -> Stream {
                 pixel_aspect: x.max(1) as f32 / y.max(1) as f32,
                 rotation: 0,
                 frame_duration: None,
-                color: Color::UNKNOWN,
+                color,
                 coding: Coding {
                     width,
                     height,
@@ -353,25 +385,21 @@ fn stream(index: usize, track: &Track, format: Format) -> Stream {
 
 /// The name of a codec without a tracer here.
 fn other_name(kind: Kind, track: &Track) -> String {
-    let name = match kind {
-        Kind::Uncompressed => "uncompressed video",
-        Kind::Other => {
-            // The four letters or the number are all there is.
-            let letters = track.fourcc().filter(|letters| {
-                letters
-                    .iter()
-                    .all(|letter| letter.is_ascii_graphic() || *letter == b' ')
-            });
-            return match (letters, track.format_tag()) {
-                (Some(letters), _) => String::from_utf8_lossy(&letters).trim().to_owned(),
-                (None, Some(tag)) => format!("format 0x{tag:04x}"),
-                (None, None) => format!("stream type 0x{:02x}", track.stream_type()),
-            };
-        }
+    if kind != Kind::Other {
         // The names in the tracer are close to the usual ones.
-        kind => return format!("{kind:?}"),
-    };
-    name.to_owned()
+        return format!("{kind:?}");
+    }
+    // The four letters or the number are all there is.
+    let letters = track.fourcc().filter(|letters| {
+        letters
+            .iter()
+            .all(|letter| letter.is_ascii_graphic() || *letter == b' ')
+    });
+    match (letters, track.format_tag()) {
+        (Some(letters), _) => String::from_utf8_lossy(&letters).trim().to_owned(),
+        (None, Some(tag)) => format!("format 0x{tag:04x}"),
+        (None, None) => format!("stream type 0x{:02x}", track.stream_type()),
+    }
 }
 
 /// Turns a packet into one for the decoders here.

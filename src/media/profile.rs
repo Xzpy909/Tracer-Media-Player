@@ -26,6 +26,9 @@ pub struct SampleFormat {
 
 /// What the file says about the samples. Not every codec writes that down.
 pub fn sample_format(stream: &Stream) -> Option<SampleFormat> {
+    if let Codec::Raw(format) = stream.codec {
+        return format.samples();
+    }
     let config = stream.config.as_deref()?;
     match stream.codec {
         Codec::Hevc => hevc_samples(config),

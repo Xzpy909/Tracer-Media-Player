@@ -20,6 +20,11 @@ Atmos and DTS:X play as their normal channels.
 H.263, Sorenson Spark, ProRes, Motion JPEG, DNxHD, DV, FFV1, HuffYUV, Ut Video, Theora, VP3,
 VP6 and Cinepak. Interlaced video is shown as it is, with both fields at once.
 
+Uncompressed video needs no tracer, only a container: Y4M, or AVI, MOV, MKV, NUT and MXF. The
+player sorts the samples itself, for YUV and grey pictures with 8 to 16 bits and for RGB. The
+names it knows are in `src/media/raw.rs`. Files with nothing but samples, such as `.yuv`, cannot
+be opened, because they do not tell the size of the pictures.
+
 ## Subtitles
 
 The CC button and C turn subtitles on and off. With several tracks, the button
