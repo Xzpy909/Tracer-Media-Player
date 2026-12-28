@@ -39,6 +39,12 @@ const HEIGHT: f32 = 48.0;
 const VOLUME_SLIDER: f32 = 72.0;
 /// How long the seek bar takes to grow under the mouse, in seconds.
 const SEEK_GROW: f32 = 0.15;
+/// The box for the picture above the seek bar.
+const THUMBNAIL: Vec2 = vec2(240.0, 180.0);
+/// How far that picture and the time are above the seek bar.
+const THUMBNAIL_ABOVE: f32 = 56.0;
+const TIME_ABOVE: f32 = 34.0;
+const THUMBNAIL_CORNER: f32 = 12.0;
 /// How long the playhead tells how far the keyboard has jumped.
 const SKIP_SHOWN: Duration = Duration::from_millis(900);
 /// How long the playhead takes to get there, in seconds.
@@ -175,6 +181,8 @@ pub struct Controls {
     reached: Option<i64>,
     /// Where the mouse was last on the seek bar.
     hover: f32,
+    /// The small picture above the seek bar, and the time of its key frame.
+    thumbnail: Option<(i64, egui::TextureHandle)>,
     skip: Option<Skip>,
     glide: Option<Glide>,
     /// Whether it plays since the last change, and when that was.
@@ -735,30 +743,91 @@ impl Controls {
         }
         let radius = egui::lerp(6.0..=10.0, growth);
         self.playhead(ui, window, pos2(end, y), radius);
-        if let Some(pointer) = response.hover_pos() {
-            self.hover = pointer.x;
+        let pointer = response.interact_pointer_pos().or(response.hover_pos());
+        if let Some(pointer) = pointer {
+            self.hover = pointer.x.clamp(left, right);
         }
+        let time = time_at(self.hover);
+        player.want_thumbnail(is_active.then_some(time));
         if label_opacity > 0.0 {
             // It fades where the mouse was last.
             let mut painter = ui.painter().clone();
             painter.multiply_opacity(label_opacity);
-            let label = clock(time_at(self.hover));
-            let place = Rect::from_center_size(pos2(self.hover, y - 28.0), vec2(64.0, 24.0));
-            let inside = pos2(left + 32.0, 0.0)..=pos2(right - 32.0, 0.0);
-            let x = place
-                .center()
-                .x
-                .clamp(inside.start().x, inside.end().x.max(inside.start().x));
-            let place = Rect::from_center_size(pos2(x, y - 28.0), place.size());
-            painter.rect_filled(place, 12.0, Color32::from_black_alpha(170));
+            self.thumbnail(&painter, window, y, player, time);
+            let size = vec2(64.0, 28.0);
+            let center = pos2(beside(self.hover, size.x, left, right), y - TIME_ABOVE);
+            let place = Rect::from_center_size(center, size);
+            painter.rect_filled(place, size.y / 2.0, Color32::from_black_alpha(170));
             painter.text(
                 place.center(),
                 Align2::CENTER_CENTER,
-                &label,
-                FontId::proportional(13.0),
+                clock(time),
+                FontId::proportional(14.0),
                 Color32::WHITE,
             );
         }
+    }
+
+    /// Draws what the video shows around a time, above that time.
+    fn thumbnail(
+        &mut self,
+        painter: &egui::Painter,
+        window: Rect,
+        y: f32,
+        player: &Player,
+        time: i64,
+    ) {
+        let context = painter.ctx();
+        let best = player.best_thumbnail(time);
+        if let Some(key) = best
+            && self
+                .thumbnail
+                .as_ref()
+                .is_none_or(|(shown, _)| *shown != key)
+            && let Some(picture) = player.load_thumbnail(key)
+        {
+            let size = [picture.width, picture.height];
+            let image = egui::ColorImage::from_rgb(size, &picture.rgb);
+            let options = egui::TextureOptions::LINEAR;
+            let texture = context.load_texture("thumbnail", image, options);
+            self.thumbnail = Some((key, texture));
+        }
+        // The last one stays while it fades.
+        let id = Id::unique("thumbnail");
+        let opacity = context.animate_bool_with_time(id, best.is_some(), SEEK_GROW);
+        let Some((_, texture)) = &self.thumbnail else {
+            return;
+        };
+        let bottom = y - THUMBNAIL_ABOVE;
+        let room = THUMBNAIL.min(vec2(
+            window.width() - 2.0 * EDGE,
+            bottom - window.top() - 8.0,
+        ));
+        if opacity == 0.0 || room.min_elem() < 40.0 {
+            return;
+        }
+        let size = texture.resolution_vec2();
+        let size = (size * (room / size).min_elem()).round();
+        let (left, right) = (window.left() + EDGE, window.right() - EDGE);
+        let center = beside(self.hover, size.x, left, right);
+        let place = Rect::from_min_size(pos2(center - size.x / 2.0, bottom - size.y), size);
+        let place = place.round_to_pixels(context.pixels_per_point());
+        let mut painter = painter.clone();
+        painter.multiply_opacity(opacity);
+        let shadow = egui::Shadow {
+            offset: [0, 2],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(115),
+        };
+        painter.add(shadow.as_shape(place, THUMBNAIL_CORNER));
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        painter.add(
+            egui::epaint::RectShape::filled(place, THUMBNAIL_CORNER, Color32::WHITE)
+                .with_texture(texture.id(), whole),
+        );
+        let border = Stroke::new(2.0, Color32::from_white_alpha(235));
+        painter.rect_stroke(place, THUMBNAIL_CORNER, border, StrokeKind::Inside);
     }
 
     /// A dot, which grows to show how far the keyboard has jumped.
@@ -978,6 +1047,20 @@ pub(super) fn hint(ui: &Ui, center: Pos2, label: &str, key: Option<&str>) {
         let start = frame.center() - key.size() / 2.0;
         ui.painter().galley(start, key, Color32::WHITE);
     }
+}
+
+/// The middle for something of this width, which should be at `x` but has to stay
+/// between two edges.
+fn beside(x: f32, width: f32, left: f32, right: f32) -> f32 {
+    let first = left + width / 2.0;
+    x.clamp(first, (right - width / 2.0).max(first))
+}
+
+/// The box for the pictures above the seek bar in pixels. They are a little larger
+/// than they are shown, so that they stay sharp.
+pub(super) fn thumbnail_box(scale: f32) -> (usize, usize) {
+    let size = THUMBNAIL * scale.max(4.0 / 3.0);
+    (size.x.round() as usize, size.y.round() as usize)
 }
 
 fn seek_bar_y(window: Rect) -> f32 {
