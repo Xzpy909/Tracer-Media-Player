@@ -48,6 +48,9 @@ pub fn draw(shared: &Shared) {
         if state.selected == selected {
             state.overlay = Arc::new(overlay);
             state.version += 1;
+            // What is too much for one picture comes with the next one, which
+            // nothing else asks for while paused.
+            state.is_dirty = true;
             drop(state);
             (shared.wake)();
         }
@@ -174,10 +177,9 @@ impl Text {
         }
         self.given = self.fonts.data.len();
         self.renderer.set_size(view.size.0, view.size.1);
-        self.renderer.set_overrides(StyleOverrides {
-            raised: f64::from(view.covered / view.size.1.max(1) as f32).min(1.0),
-            ..StyleOverrides::default()
-        });
+        let mut overrides = StyleOverrides::default();
+        overrides.raised = f64::from(view.covered / view.size.1.max(1) as f32).min(1.0);
+        self.renderer.set_overrides(overrides);
         let time = view.time / 1_000_000;
         if std::mem::replace(&mut self.is_shown, true) {
             self.renderer.render_if_changed(&timeline.script, time)
