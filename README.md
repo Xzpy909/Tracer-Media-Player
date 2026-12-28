@@ -136,6 +136,12 @@ The fonts are [Roboto](https://github.com/googlefonts/roboto-classic) and
 [Roboto Mono](https://github.com/googlefonts/robotomono), under the SIL Open Font
 License in `src/ui/fonts/OFL.txt`. They are built into the program.
 
-## Credit
+## License
 
-[NOTICE](NOTICE) names this project and the work of others that is in the program.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.
+
+If you pass on Tracer Player or a program that contains parts of it, please give credit: keep the
+copyright line and the text of the license that you chose. With the Apache License,
+[NOTICE](NOTICE) belongs to it too. It also names the work of others that is in the program, which
+keeps its own licenses.
