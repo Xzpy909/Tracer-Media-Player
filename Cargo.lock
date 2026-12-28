@@ -2930,7 +2930,7 @@ source = "git+https://github.com/Xzpy909/video-container-tracer?rev=df0ff618b19a
 [[package]]
 name = "video-tracer"
 version = "1.0.0"
-source = "git+https://github.com/Xzpy909/video-tracer?rev=f0a9f5fe2b54a469b4ffc2329d68abb45e951de3#f0a9f5fe2b54a469b4ffc2329d68abb45e951de3"
+source = "git+https://github.com/Xzpy909/video-tracer?rev=187bfa8e534d01a19f224b2fc48ffe0c289af46c#187bfa8e534d01a19f224b2fc48ffe0c289af46c"
 
 [[package]]
 name = "vpx-tracer"

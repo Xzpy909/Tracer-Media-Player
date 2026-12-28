@@ -28,7 +28,7 @@ r264-tracer = { git = "https://github.com/Xzpy909/r264-tracer", rev = "aab84a310
 r265-tracer = { git = "https://github.com/Xzpy909/r265-tracer", rev = "c4e992fd21beb46c1d199245e62f8a3c53de2f22" }
 subtitle-tracer = { git = "https://github.com/Xzpy909/subtitle-tracer", rev = "6c314b702c8742a3bba498a6af6979e15b52c86d" }
 video-container-tracer = { git = "https://github.com/Xzpy909/video-container-tracer", rev = "df0ff618b19a4a75360bef1eede6dcc328df1412" }
-video-tracer = { git = "https://github.com/Xzpy909/video-tracer", rev = "f0a9f5fe2b54a469b4ffc2329d68abb45e951de3" }
+video-tracer = { git = "https://github.com/Xzpy909/video-tracer", rev = "187bfa8e534d01a19f224b2fc48ffe0c289af46c" }
 vpx-tracer = { git = "https://github.com/Xzpy909/vpx-tracer", rev = "1c6eaba38dbaedf2656ac7bf3cc5dddc5effc3c8" }
 
 bytemuck = { version = "1.25", features = ["derive"] }
