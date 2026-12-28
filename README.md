@@ -11,10 +11,9 @@ M2TS, MPG, VOB, AVI, FLV, WMV, OGV, OGM, RM, MXF, NUT, WTV and more.
 | --- | --- |
 | Containers | `mkv-tracer`, `mp4-tracer`, `video-container-tracer` |
 | Video | `av1-tracer`, `r264-tracer`, `r265-tracer`, `vpx-tracer`, and `video-tracer` for all older and professional formats |
-| Sound | `aac-tracer`, `opus-tracer`, `flac-tracer`, and `audio-tracer` for PCM, ADPCM, AC-3, E-AC-3, DTS, TrueHD, MP1, MP2, ALAC, Vorbis, WavPack and WMA |
+| Sound | `aac-tracer`, `opus-tracer`, `flac-tracer`, and `audio-tracer` for PCM, ADPCM, AC-3, E-AC-3, DTS, TrueHD, MP1, MP2, MP3, ALAC, Vorbis, WavPack and WMA |
 | Subtitles | `subtitle-tracer`, and `ass-tracer`, which draws all text |
 
-`mp3-tracer` only reads whole files, so MP3 inside a video is on the list of gaps.
 Atmos and DTS:X play as their normal channels.
 
 `video-tracer` decodes MPEG-1, MPEG-2, MPEG-4 Part 2 (DivX, Xvid), Microsoft MPEG-4, WMV, VC-1,

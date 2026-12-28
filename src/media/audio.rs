@@ -150,7 +150,7 @@ fn missing_config() -> Trouble {
 }
 
 fn new_adapter(stream: &Stream) -> Result<Box<dyn Adapter>, Trouble> {
-    use audio_tracer::{ac3, alac, dts, mp1, mp2, truehd, vorbis, wavpack, wma};
+    use audio_tracer::{ac3, alac, dts, mp1, mp2, mp3, truehd, vorbis, wavpack, wma};
     let config = stream.config.as_deref();
     let needed = || config.ok_or_else(missing_config);
     Ok(match stream.codec {
@@ -182,6 +182,10 @@ fn new_adapter(stream: &Stream) -> Result<Box<dyn Adapter>, Trouble> {
         }
         Codec::Mp2 => {
             let mut decoder = mp2::Decoder::new();
+            Box::new(Simple(move |data: &[u8]| decoder.decode(data)))
+        }
+        Codec::Mp3 => {
+            let mut decoder = mp3::Decoder::new();
             Box::new(Simple(move |data: &[u8]| decoder.decode(data)))
         }
         Codec::Alac => {

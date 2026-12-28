@@ -145,9 +145,9 @@ impl Codec {
             Codec::Aac => "aac-tracer",
             Codec::Opus => "opus-tracer",
             Codec::Flac => "flac-tracer",
-            Codec::Mp3 => "mp3-tracer",
             Codec::Mp1
             | Codec::Mp2
+            | Codec::Mp3
             | Codec::Ac3
             | Codec::Dts
             | Codec::TrueHd
@@ -341,7 +341,6 @@ pub fn obstacle(stream: &Stream) -> Option<Trouble> {
         return Some(Trouble::new(TroubleKind::Unsupported, why));
     }
     match (stream.kind, stream.codec) {
-        (_, Codec::Mp3) => no_tracer("mp3-tracer reads whole .mp3 files only, not packets"),
         (StreamKind::Video | StreamKind::Audio, Codec::Other | Codec::Ass) => {
             no_tracer("the player has no tracer for this codec yet")
         }
