@@ -2,7 +2,8 @@
 //! them it affects.
 
 use std::fmt::Write;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::check::{Report, check};
@@ -30,13 +31,27 @@ pub fn find_videos(folder: &Path) -> io::Result<Vec<PathBuf>> {
             };
             if kind.is_dir() {
                 folders.push(entry.path());
-            } else if kind.is_file() && is_video_name(&entry.path()) {
+            } else if kind.is_file() && is_video_name(&entry.path()) && !is_script(&entry.path()) {
                 videos.push(entry.path());
             }
         }
     }
     videos.sort();
     Ok(videos)
+}
+
+/// Whether it is TypeScript, whose files are named like transport streams.
+fn is_script(path: &Path) -> bool {
+    let is_open = path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("ts") || extension.eq_ignore_ascii_case("mts")
+    });
+    let mut start = Vec::new();
+    is_open
+        && File::open(path)
+            .and_then(|file| file.take(4096).read_to_end(&mut start))
+            .is_ok()
+        // The tables at the start of a video have bytes that text never has.
+        && !start.contains(&0)
 }
 
 /// The same gap in several files.
@@ -141,5 +156,22 @@ impl FolderReport {
             }
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_scripts_from_videos() {
+        let clips = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clips");
+        assert!(!is_script(&clips.join("h264_ac3.ts")));
+        assert!(!is_script(&clips.join("README.md")));
+        let name = format!("tracer-player-{}.ts", std::process::id());
+        let script = std::env::temp_dir().join(name);
+        std::fs::write(&script, "export const whiplash = 1;\n").unwrap();
+        assert!(is_script(&script));
+        std::fs::remove_file(&script).unwrap();
     }
 }

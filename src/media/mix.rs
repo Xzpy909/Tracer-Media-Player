@@ -45,6 +45,50 @@ impl From<aac_tracer::Speaker> for Speaker {
     }
 }
 
+// Places without a speaker of their own here go to the nearest one.
+impl From<audio_tracer::Speaker> for Speaker {
+    fn from(speaker: audio_tracer::Speaker) -> Speaker {
+        use audio_tracer::Speaker as Audio;
+        match speaker {
+            Audio::FrontLeft => FrontLeft,
+            Audio::FrontRight => FrontRight,
+            Audio::FrontCenter | Audio::TopFrontCenter | Audio::TopCenter => FrontCenter,
+            Audio::LowFrequency | Audio::LowFrequency2 => LowFrequency,
+            Audio::BackLeft | Audio::TopBackLeft => BackLeft,
+            Audio::BackRight | Audio::TopBackRight => BackRight,
+            Audio::FrontLeftOfCenter | Audio::WideLeft => FrontLeftOfCenter,
+            Audio::FrontRightOfCenter | Audio::WideRight => FrontRightOfCenter,
+            Audio::BackCenter | Audio::TopBackCenter => BackCenter,
+            Audio::SideLeft | Audio::TopSideLeft => SideLeft,
+            Audio::SideRight | Audio::TopSideRight => SideRight,
+            Audio::TopFrontLeft => TopFrontLeft,
+            Audio::TopFrontRight => TopFrontRight,
+            _ => Unknown,
+        }
+    }
+}
+
+impl From<flac_tracer::Speaker> for Speaker {
+    fn from(speaker: flac_tracer::Speaker) -> Speaker {
+        use flac_tracer::Speaker as Flac;
+        match speaker {
+            Flac::FrontLeft => FrontLeft,
+            Flac::FrontRight => FrontRight,
+            Flac::FrontCenter | Flac::TopFrontCenter | Flac::TopCenter => FrontCenter,
+            Flac::Subwoofer => LowFrequency,
+            Flac::BackLeft | Flac::TopBackLeft => BackLeft,
+            Flac::BackRight | Flac::TopBackRight => BackRight,
+            Flac::FrontLeftOfCenter => FrontLeftOfCenter,
+            Flac::FrontRightOfCenter => FrontRightOfCenter,
+            Flac::BackCenter | Flac::TopBackCenter => BackCenter,
+            Flac::SideLeft => SideLeft,
+            Flac::SideRight => SideRight,
+            Flac::TopFrontLeft => TopFrontLeft,
+            Flac::TopFrontRight => TopFrontRight,
+        }
+    }
+}
+
 impl Speaker {
     /// The order of channels in WAV files and for the sound card.
     pub fn of_wave(channels: usize) -> Vec<Speaker> {
@@ -61,6 +105,15 @@ impl Speaker {
                 LowFrequency,
                 BackLeft,
                 BackRight,
+            ],
+            7 => vec![
+                FrontLeft,
+                FrontRight,
+                FrontCenter,
+                LowFrequency,
+                BackCenter,
+                SideLeft,
+                SideRight,
             ],
             8 => {
                 let mut speakers = Speaker::of_wave(6);

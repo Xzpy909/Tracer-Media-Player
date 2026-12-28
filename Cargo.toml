@@ -16,15 +16,18 @@ path = "src/main.rs"
 [dependencies]
 # The tracers, each pinned to a commit of its main branch. To try a local
 # version, use a [patch] section as described in README.md.
-aac-tracer = { git = "https://github.com/Xzpy909/aac-tracer", rev = "32f4e92269d6d1571befc2e7fd58477233e0b0a4" }
-ass-tracer = { git = "https://github.com/Xzpy909/ass-tracer", rev = "a9de6989fd8b701b714aad13b139175db9db08bd" }
-av1-tracer = { git = "https://github.com/Xzpy909/av1-tracer", rev = "49b6d7bf11709c926ad2217799d9d62c6a447368" }
+aac-tracer = { git = "https://github.com/Xzpy909/aac-tracer", rev = "3a4599776f22a14a8279905a833a5d3589ee7c61" }
+ass-tracer = { git = "https://github.com/Xzpy909/ass-tracer", rev = "240db218834b98167c25bd4a880589e32de34df4" }
+audio-tracer = { git = "https://github.com/Xzpy909/audio-tracer", rev = "59b6718e6b696f47a15c991c862969aee12951f3" }
+av1-tracer = { git = "https://github.com/Xzpy909/av1-tracer", rev = "36ab6259912d7349a065dcd274423ecf218cba12" }
+flac-tracer = { git = "https://github.com/Xzpy909/flac-tracer", rev = "57d652bddcdabcd84a40c0dd93073558c8fa5c62" }
 mkv-tracer = { git = "https://github.com/Xzpy909/mkv-tracer", rev = "dc3b572aa33fb054fd92ffa1dc716fe424d0984a" }
 mp4-tracer = { git = "https://github.com/Xzpy909/mp4-tracer", rev = "e14a551d923b655a729a1fd358b0a8e2d808cac3" }
-opus-tracer = { git = "https://github.com/Xzpy909/opus-tracer", rev = "920814727826dbfaabd9ae4691fa24973f37a05b" }
-r264-tracer = { git = "https://github.com/Xzpy909/r264-tracer", rev = "363e7f31f5dcc33e59dc52460b3534dda1a03de4" }
-r265-tracer = { git = "https://github.com/Xzpy909/r265-tracer", rev = "1c8e127a4c95f679faacb04462599464fc7b4256" }
+opus-tracer = { git = "https://github.com/Xzpy909/opus-tracer", rev = "2821931e533a7759b1c6081a16c18c3fa158e56b" }
+r264-tracer = { git = "https://github.com/Xzpy909/r264-tracer", rev = "aab84a310c745be2b2ea09fba570d2810f054c95" }
+r265-tracer = { git = "https://github.com/Xzpy909/r265-tracer", rev = "c4e992fd21beb46c1d199245e62f8a3c53de2f22" }
 subtitle-tracer = { git = "https://github.com/Xzpy909/subtitle-tracer", rev = "6c314b702c8742a3bba498a6af6979e15b52c86d" }
+video-container-tracer = { git = "https://github.com/Xzpy909/video-container-tracer", rev = "df0ff618b19a4a75360bef1eede6dcc328df1412" }
 vpx-tracer = { git = "https://github.com/Xzpy909/vpx-tracer", rev = "1c6eaba38dbaedf2656ac7bf3cc5dddc5effc3c8" }
 
 bytemuck = { version = "1.25", features = ["derive"] }

@@ -56,6 +56,17 @@ impl Plane {
             samples: Samples::Words(samples),
         }
     }
+
+    fn bytes<'a>(width: usize, height: usize, rows: impl Iterator<Item = &'a [u8]>) -> Plane {
+        let mut samples = Vec::with_capacity(width * height);
+        rows.take(height)
+            .for_each(|row| samples.extend_from_slice(row));
+        Plane {
+            width,
+            height,
+            samples: Samples::Bytes(samples),
+        }
+    }
 }
 
 /// What the tracers have in common.
@@ -136,8 +147,8 @@ impl VideoDecoder {
 fn new_adapter(stream: &Stream) -> Result<Box<dyn Adapter>, Trouble> {
     let config = stream.config.as_deref();
     Ok(match stream.codec {
-        Codec::H264 => Box::new(H264::new(config)?),
-        Codec::Hevc => Box::new(Hevc::new(config)?),
+        Codec::H264 => Box::new(H264::new(config, stream.has_start_codes)?),
+        Codec::Hevc => Box::new(Hevc::new(config, stream.has_start_codes)?),
         Codec::Av1 => Box::new(Av1::new(config)),
         Codec::Vp8 => Box::new(Vp8::new()),
         Codec::Vp9 => Box::new(Vp9::new()),
@@ -162,18 +173,24 @@ fn missing_config() -> Trouble {
 
 struct H264 {
     decoder: r264_tracer::Decoder,
-    /// The decoder does not give this along with the frames.
-    color: Color,
+    has_start_codes: bool,
 }
 
 impl H264 {
-    fn new(config: Option<&[u8]>) -> Result<H264, Trouble> {
-        let config = config.ok_or_else(missing_config)?;
+    fn new(config: Option<&[u8]>, has_start_codes: bool) -> Result<H264, Trouble> {
         let mut decoder = r264_tracer::Decoder::with_threads(threads());
-        decoder.configure(config).map_err(trouble_264)?;
+        if has_start_codes {
+            // The packets can have all that is needed.
+            for unit in r264_tracer::nal::annex_b_units(config.unwrap_or_default()) {
+                decoder.decode_nal(unit).map_err(trouble_264)?;
+            }
+        } else {
+            let config = config.ok_or_else(missing_config)?;
+            decoder.configure(config).map_err(trouble_264)?;
+        }
         Ok(H264 {
             decoder,
-            color: color_264(config).unwrap_or(Color::UNKNOWN),
+            has_start_codes,
         })
     }
 }
@@ -187,25 +204,16 @@ fn trouble_264(error: r264_tracer::Error) -> Trouble {
     Trouble::new(kind, error)
 }
 
-/// Reads the colors from the first sequence parameter set in an `avcC` box.
-fn color_264(config: &[u8]) -> Option<Color> {
-    let length = u16::from_be_bytes([*config.get(6)?, *config.get(7)?]);
-    let unit = config.get(8..8 + usize::from(length))?;
-    let unit = r264_tracer::nal::NalUnit::parse(unit).ok()?;
-    let vui = r264_tracer::sps::Sps::parse(&unit.rbsp).ok()?.vui?;
-    let codes = vui.colour_description;
-    Some(Color {
-        primaries: codes.map_or(2, |codes| codes.colour_primaries),
-        transfer: codes.map_or(2, |codes| codes.transfer_characteristics),
-        matrix: codes.map_or(2, |codes| codes.matrix_coefficients),
-        full_range: Some(vui.video_full_range_flag),
-    })
-}
-
 impl Adapter for H264 {
     fn decode(&mut self, data: &[u8], tag: i64) -> Result<(), Trouble> {
+        // This is the way to tell that a picture is complete.
+        let with_lengths = self.has_start_codes.then(|| {
+            let units = r264_tracer::nal::annex_b_units(data);
+            let with_length = |unit: &[u8]| [&(unit.len() as u32).to_be_bytes(), unit].concat();
+            units.flat_map(with_length).collect::<Vec<u8>>()
+        });
         self.decoder
-            .decode_sample(data, Some(tag))
+            .decode_sample(with_lengths.as_deref().unwrap_or(data), Some(tag))
             .map_err(trouble_264)
     }
 
@@ -216,24 +224,23 @@ impl Adapter for H264 {
         // Video without color comes out as 4:2:0 with grey color planes.
         let chroma_shift = match frame.chroma_format() {
             r264_tracer::ChromaFormat::Yuv422 => (1, 0),
+            r264_tracer::ChromaFormat::Yuv444 => (0, 0),
             _ => (1, 1),
+        };
+        let codes = frame.colour_description();
+        let color = Color {
+            primaries: codes.map_or(2, |codes| codes.colour_primaries),
+            transfer: codes.map_or(2, |codes| codes.transfer_characteristics),
+            matrix: codes.map_or(2, |codes| codes.matrix_coefficients),
+            // Without a description, the container may know better.
+            full_range: (frame.is_full_range() || codes.is_some()).then_some(frame.is_full_range()),
         };
         let plane = |index| {
             let (width, height) = frame.plane_size(index);
             if let Some(rows) = frame.rows_16(index) {
                 return Plane::words(width, height, rows);
             }
-            let mut samples = Vec::with_capacity(width * height);
-            frame
-                .rows(index)
-                .into_iter()
-                .flatten()
-                .for_each(|row| samples.extend_from_slice(row));
-            Plane {
-                width,
-                height,
-                samples: Samples::Bytes(samples),
-            }
+            Plane::bytes(width, height, frame.rows(index).into_iter().flatten())
         };
         Ok(Some(Picture {
             tag: frame.timestamp(),
@@ -242,7 +249,7 @@ impl Adapter for H264 {
             chroma_shift,
             depth: (frame.bit_depth(0), frame.bit_depth(1)),
             planes: (0..3).map(plane).collect(),
-            color: self.color,
+            color,
             is_chroma_at_edge: (true, false),
             is_damaged: frame.is_damaged(),
         }))
@@ -259,20 +266,26 @@ impl Adapter for H264 {
 
 struct Hevc {
     decoder: r265_tracer::Decoder,
-    /// Size of the length before each NAL unit.
-    length_size: usize,
+    /// Size of the length before each NAL unit, or `None` with start codes.
+    length_size: Option<usize>,
 }
 
 impl Hevc {
-    fn new(config: Option<&[u8]>) -> Result<Hevc, Trouble> {
-        let config = config.ok_or_else(missing_config)?;
+    fn new(config: Option<&[u8]>, has_start_codes: bool) -> Result<Hevc, Trouble> {
         let short = || {
             Trouble::new(
                 TroubleKind::Damaged,
                 "the decoder configuration is too short",
             )
         };
-        let (length_size, sets) = parse_hvcc(config).ok_or_else(short)?;
+        let (length_size, sets) = if has_start_codes {
+            let sets = r265_tracer::split_annex_b(config.unwrap_or_default());
+            (None, sets)
+        } else {
+            let config = config.ok_or_else(missing_config)?;
+            let (length_size, sets) = parse_hvcc(config).ok_or_else(short)?;
+            (Some(length_size), sets)
+        };
         let mut options = r265_tracer::Options::default();
         options.threads = threads().min(8);
         let mut decoder = r265_tracer::Decoder::new(options);
@@ -337,8 +350,15 @@ impl Adapter for Hevc {
     fn decode(&mut self, data: &[u8], tag: i64) -> Result<(), Trouble> {
         self.decoder.set_timestamp(Some(tag));
         let mut result = Ok(());
-        for unit in units(data, self.length_size) {
-            result = result.and(self.decoder.push_nal(unit).map_err(trouble_265));
+        let mut push = |unit: &[u8]| {
+            let pushed = self.decoder.push_nal(unit).map_err(trouble_265);
+            result = std::mem::replace(&mut result, Ok(())).and(pushed);
+        };
+        match self.length_size {
+            Some(size) => units(data, size).for_each(&mut push),
+            None => r265_tracer::split_annex_b(data)
+                .into_iter()
+                .for_each(&mut push),
         }
         self.decoder.end_picture();
         result
@@ -477,7 +497,10 @@ impl Adapter for Av1 {
         };
         let color = frame.color();
         let planes = frame.planes().take(if is_monochrome { 1 } else { 3 });
-        let planes = planes.map(|plane| Plane::words(plane.width(), plane.height(), plane.rows()));
+        let planes = planes.map(|plane| match plane.rows_of_bytes() {
+            Some(rows) => Plane::bytes(plane.width(), plane.height(), rows),
+            None => Plane::words(plane.width(), plane.height(), plane.rows()),
+        });
         Ok(Some(Picture {
             tag: Some(tag),
             width: frame.width(),

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::gaps::{Gap, GapKind, GapLog};
 use crate::media::{
-    AudioDecoder, Codec, Packet, Source, SourceError, Stream, StreamKind, SubtitleDecoder, Trouble,
-    TroubleKind, VideoDecoder, obstacle,
+    AudioDecoder, Codec, Packet, Sound, Source, SourceError, Stream, StreamKind, SubtitleDecoder,
+    Trouble, TroubleKind, VideoDecoder, obstacle,
 };
 
 /// What came out of a file.
@@ -146,6 +146,17 @@ pub(crate) fn add_source_error(gaps: &mut GapLog, source: &Source, error: Source
     });
 }
 
+impl StreamReport {
+    /// Counts sound, and gives what went wrong in a part of it.
+    fn add_sound(&mut self, sound: Sound) -> Result<(), Trouble> {
+        if !sound.is_empty() {
+            self.output += sound.len() as u64;
+            self.sample_rate = sound.sample_rate;
+        }
+        sound.trouble.map_or(Ok(()), Err)
+    }
+}
+
 impl Lane {
     fn take(&mut self, packet: &Packet, gaps: &mut GapLog) {
         let (data, time) = (&packet.data, packet.time);
@@ -156,10 +167,9 @@ impl Lane {
                 self.times.push(time);
                 decoder.decode(data, self.times.len() as i64 - 1)
             }
-            Decoder::Audio(decoder) => decoder.decode(data).map(|sound| {
-                self.report.output += sound.len() as u64;
-                self.report.sample_rate = sound.sample_rate;
-            }),
+            Decoder::Audio(decoder) => decoder
+                .decode(data)
+                .and_then(|sound| self.report.add_sound(sound)),
             Decoder::Subtitle(decoder) => decoder.decode(packet, time.unwrap_or(0)),
             Decoder::Ass => match ass_tracer::Event::from_matroska(data, 0, 0) {
                 Some(_) => {
@@ -219,6 +229,12 @@ impl Lane {
         match &mut self.decoder {
             Decoder::Video(decoder) => decoder.flush(),
             Decoder::Subtitle(decoder) => decoder.finish(),
+            Decoder::Audio(decoder) => {
+                let rest = decoder.finish();
+                if let Err(trouble) = rest.and_then(|sound| self.report.add_sound(sound)) {
+                    gaps.add_trouble(&self.report.stream, trouble, None, None);
+                }
+            }
             _ => {}
         }
         self.drain(gaps);

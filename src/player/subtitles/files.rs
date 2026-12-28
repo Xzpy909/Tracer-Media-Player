@@ -123,6 +123,7 @@ fn stream(codec: Codec, name: &str) -> Stream {
         video: None,
         audio: None,
         captions: None,
+        has_start_codes: false,
         blocked: None,
     }
 }

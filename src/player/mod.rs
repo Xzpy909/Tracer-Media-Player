@@ -33,6 +33,7 @@ const SECOND: i64 = 1_000_000_000;
 const PACKETS_AHEAD: usize = 60;
 /// How far to read ahead if one stream has nothing for a long time.
 const MOST_AHEAD: usize = 1200;
+const FAR_AHEAD: i64 = 10 * SECOND;
 const MOST_BYTES: usize = 192 << 20;
 /// How much sound there must be to start.
 const SOUND_TO_START: i64 = SECOND / 10;
@@ -125,6 +126,7 @@ pub struct Player {
     threads: Vec<JoinHandle<()>>,
     streams: Vec<Stream>,
     container: &'static str,
+    format: &'static str,
     duration: Option<i64>,
     current: Option<Arc<Shown>>,
     /// Pictures that were never shown because the next one was due.
@@ -176,6 +178,7 @@ impl Player {
         };
         let duration = source.duration();
         let container = source.tracer();
+        let format_name = source.format();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 is_closing: false,
@@ -223,6 +226,7 @@ impl Player {
             threads,
             streams,
             container,
+            format: format_name,
             duration,
             current: None,
             dropped: 0,
@@ -240,6 +244,11 @@ impl Player {
     /// The tracer that reads the file.
     pub fn container(&self) -> &'static str {
         self.container
+    }
+
+    /// The kind of file, such as `MKV`.
+    pub fn format(&self) -> &'static str {
+        self.format
     }
 
     /// How long the file plays, or as far as is known.
@@ -629,6 +638,14 @@ fn read(shared: &Shared, mut source: Source) {
     }
 }
 
+/// Whether one stream has so much that waiting for the others makes no sense.
+fn is_far_ahead(lane: &&Lane) -> bool {
+    let time = |packet: Option<&Packet>| packet.and_then(|packet| packet.time);
+    let times = time(lane.packets.front()).zip(time(lane.packets.back()));
+    // Some packets have less than a thousandth of a second.
+    lane.packets.len() >= MOST_AHEAD && times.is_none_or(|(first, last)| last - first >= FAR_AHEAD)
+}
+
 /// Whether there is enough to do for the decoders.
 fn is_full(state: &State) -> bool {
     let used = [&state.video, &state.audio]
@@ -642,6 +659,6 @@ fn is_full(state: &State) -> bool {
             .sum::<usize>()
     };
     used.iter().all(|lane| lane.packets.len() >= PACKETS_AHEAD)
-        || used.iter().any(|lane| lane.packets.len() >= MOST_AHEAD)
+        || used.iter().any(is_far_ahead)
         || used.iter().map(bytes).sum::<usize>() > MOST_BYTES
 }
