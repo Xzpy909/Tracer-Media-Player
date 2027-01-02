@@ -80,11 +80,14 @@ else from `PATH`. The variable `TRACER_FFMPEG` can name another one.
 The controls go away 3 seconds after the mouse last moved, also while paused. The
 window can be moved by dragging any empty part of it or the picture.
 
-Pointing at the seek bar shows a small picture of that place. These are made while the video
-plays, starting when the mouse first moves over the window, on one thread with low priority that
-waits when playing needs the processor. Only key frames are used, so a picture can be a few
-seconds off. With no key frame within a minute, there is only the time. The pictures are JPEG
-files in `Tracer Player thumbnails` in the temporary folder until the video is closed.
+Pointing at the seek bar shows a small picture of that place. First it is the closest one that
+is ready, and after a moment the very picture that the video shows at that time. Of AV1, only the
+frames that this picture is built from are decoded, which are often less than a tenth of those
+since the key frame. The rest of the bar gets key frames while the video plays, starting when the
+mouse first moves over the window, and then pictures between them around the last place that the
+mouse pointed at. This is done on one thread with low priority, and all of it waits when playing
+needs the processor. The pictures are JPEG files in `Tracer Player thumbnails` in the temporary
+folder until the video is closed.
 
 | Key | |
 | --- | --- |

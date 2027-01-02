@@ -264,17 +264,20 @@ fn makes_thumbnails() {
         assert_eq!(player.best_thumbnail(0), None, "{name}");
         player.start_thumbnails(BOX);
         player.want_thumbnail(Some(1500 * MILLI));
+        // The first one can be a key frame, but not for long. Pictures last up to
+        // 0.1 seconds in these files.
         let start = Instant::now();
         let key = loop {
-            if let Some(key) = player.best_thumbnail(1500 * MILLI) {
-                break key;
+            match player.best_thumbnail(1500 * MILLI) {
+                Some(key) if (1400 * MILLI..=1500 * MILLI).contains(&key) => break key,
+                key => assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{name} only has {key:?}"
+                ),
             }
-            assert!(start.elapsed() < Duration::from_secs(10), "{name} has none");
             player.tick();
             sleep(Duration::from_millis(1));
         };
-        // The place for that time goes from 1.5 to 2 seconds.
-        assert!(key <= 1800 * MILLI, "{name} has one for {key} ns");
         let small = player.load_thumbnail(key).unwrap();
 
         // It has to be what the player shows at that time, or a little later if

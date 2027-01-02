@@ -181,7 +181,7 @@ pub struct Controls {
     reached: Option<i64>,
     /// Where the mouse was last on the seek bar.
     hover: f32,
-    /// The small picture above the seek bar, and the time of its key frame.
+    /// The small picture above the seek bar, and when the video shows it.
     thumbnail: Option<(i64, egui::TextureHandle)>,
     skip: Option<Skip>,
     glide: Option<Glide>,
