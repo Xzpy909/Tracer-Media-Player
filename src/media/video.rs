@@ -349,7 +349,7 @@ fn parse_hvcc(config: &[u8]) -> Option<(usize, Vec<&[u8]>)> {
 }
 
 /// Splits a packet into NAL units, each of which comes after its length.
-fn units(data: &[u8], length_size: usize) -> impl Iterator<Item = &[u8]> {
+pub(super) fn units(data: &[u8], length_size: usize) -> impl Iterator<Item = &[u8]> {
     let mut rest = data;
     std::iter::from_fn(move || {
         let (length, after) = rest.split_at_checked(length_size)?;

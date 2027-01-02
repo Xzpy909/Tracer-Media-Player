@@ -429,12 +429,13 @@ impl Player {
         self.shared.thumbnails.want(time);
     }
 
-    /// The small picture to show for a time, as the time of its key frame.
+    /// The small picture to show for a time, as the time at which the video shows it.
+    /// At first it can be another one that is close.
     pub fn best_thumbnail(&self, time: i64) -> Option<i64> {
         self.shared.thumbnails.best(time)
     }
 
-    /// Reads the small picture of a key frame.
+    /// Reads the small picture for a time that [`best_thumbnail`](Self::best_thumbnail) gave.
     pub fn load_thumbnail(&self, key: i64) -> Option<SmallPicture> {
         self.shared.thumbnails.load(key)
     }
